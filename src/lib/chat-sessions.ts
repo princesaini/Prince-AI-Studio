@@ -21,6 +21,20 @@ export type MessageUsage = {
   estimatedCost: number | null;
 };
 
+export interface ComparisonResponse {
+  modelId: string;
+  content: string;
+  reasoning?: string;
+  reasoningTimeMs?: number;
+  images?: {
+    url: string;
+    mediaType?: string;
+  }[];
+  usage?: MessageUsage;
+  error?: string;
+  isStreaming?: boolean;
+}
+
 export type Message = {
   role: 'user' | 'assistant';
   content: string;
@@ -33,6 +47,8 @@ export type Message = {
     mediaType: string;
   }[];
   modelId?: string;
+  comparisonResponses?: ComparisonResponse[];
+  winnerModelId?: string;
 };
 
 export interface ChatSession {
@@ -45,6 +61,8 @@ export interface ChatSession {
   systemPrompt?: string;
   webSearchEnabled?: boolean;
   reasoningEffort?: ReasoningEffort | '';
+  comparisonMode?: 'single' | 'dual' | 'triple';
+  comparisonModelIds?: string[];
 }
 
 const DB_NAME = 'prince_chat_db';
@@ -205,7 +223,8 @@ export function stripHeavyPayload(session: ChatSession): ChatSession {
     messages: session.messages.map((m) => {
       const hasAttachments = m.attachments && m.attachments.length > 0;
       const hasImages = m.images && m.images.length > 0;
-      if (!hasAttachments && !hasImages) return m;
+      const hasComparisonImages = m.comparisonResponses?.some((cr) => cr.images && cr.images.length > 0);
+      if (!hasAttachments && !hasImages && !hasComparisonImages) return m;
 
       return {
         ...m,
@@ -216,6 +235,13 @@ export function stripHeavyPayload(session: ChatSession): ChatSession {
         images: m.images?.map((img) => ({
           ...img,
           url: img.url.startsWith('data:') ? '' : img.url,
+        })),
+        comparisonResponses: m.comparisonResponses?.map((cr) => ({
+          ...cr,
+          images: cr.images?.map((img) => ({
+            ...img,
+            url: img.url && img.url.startsWith('data:') ? '' : img.url,
+          })),
         })),
       };
     }),

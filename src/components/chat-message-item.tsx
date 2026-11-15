@@ -134,12 +134,12 @@ export function CodeSnippet({
 }
 
 // Static plugin and components definitions to avoid AST re-parsing on every render
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
-const REHYPE_PLUGINS: [typeof rehypeKatex, { throwOnError: boolean }][] = [
+export const REMARK_PLUGINS = [remarkGfm, remarkMath];
+export const REHYPE_PLUGINS: [typeof rehypeKatex, { throwOnError: boolean }][] = [
   [rehypeKatex, { throwOnError: false }],
 ];
 
-const MARKDOWN_COMPONENTS = {
+export const MARKDOWN_COMPONENTS = {
   p: ({ node, ...props }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) => (
     <p className="mb-2 last:mb-0 leading-relaxed text-foreground" {...props} />
   ),

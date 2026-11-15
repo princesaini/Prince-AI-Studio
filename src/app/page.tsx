@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
@@ -40,6 +41,8 @@ import {
   Check,
   ChevronDown,
   Coins,
+  Columns2,
+  Columns3,
   Copy,
   Download,
   ExternalLink,
@@ -56,7 +59,9 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Split,
   Square,
+  Trophy,
   Wallet,
   X,
   PanelLeft,
@@ -69,6 +74,8 @@ import {
   parseContentAndThinking,
   formatEstimatedCost,
 } from '@/components/chat-message-item';
+import { ComparisonMessageItem } from '@/components/comparison-message-item';
+import { ExportDialog } from '@/components/export-dialog';
 import { ScrollToBottomButton } from '@/components/scroll-to-bottom-button';
 import { SearchChatsDialog } from '@/components/search-chats-dialog';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -79,6 +86,7 @@ import {
 import {
   Attachment,
   ChatSession,
+  ComparisonResponse,
   Message,
   MessageUsage,
   ReasoningEffort,
@@ -261,6 +269,9 @@ const STORAGE_KEYS = {
   systemPrompt: 'prince-ai-studio-system-prompt',
   activeSessionId: ACTIVE_SESSION_STORAGE_KEY,
   sidebarOpen: SIDEBAR_OPEN_STORAGE_KEY,
+  comparisonMode: 'prince-ai-studio-comparison-mode',
+  comparisonModelB: 'prince-ai-studio-comparison-model-b',
+  comparisonModelC: 'prince-ai-studio-comparison-model-c',
 };
 
 function formatPricePerMillion(price?: string) {
@@ -334,6 +345,11 @@ export default function Home() {
   const [isOpenRouterDialogOpen, setIsOpenRouterDialogOpen] = useState(false);
   const [isSearchDialogOpen, setIsSearchDialogOpen] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
+  const [comparisonMode, setComparisonMode] = useState<'single' | 'dual' | 'triple'>('single');
+  const [comparisonModelB, setComparisonModelB] = useState<string>('');
+  const [comparisonModelC, setComparisonModelC] = useState<string>('');
+  const [activeModelPickerSlot, setActiveModelPickerSlot] = useState<number | null>(null);
+  const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
   const [isRetryModelPickerOpen, setIsRetryModelPickerOpen] = useState(false);
   const [retryTargetIndex, setRetryTargetIndex] = useState<number | null>(null);
   const [retryModelSearch, setRetryModelSearch] = useState('');
@@ -599,6 +615,20 @@ export default function Home() {
 
         return chosen;
       });
+
+      setComparisonModelB((currentB) => {
+        if (currentB && fetchedModels.some((m: OpenRouterModel) => m.id === currentB)) return currentB;
+        const storedB = localStorage.getItem(STORAGE_KEYS.comparisonModelB);
+        if (storedB && fetchedModels.some((m: OpenRouterModel) => m.id === storedB)) return storedB;
+        return fetchedModels[1]?.id || '';
+      });
+
+      setComparisonModelC((currentC) => {
+        if (currentC && fetchedModels.some((m: OpenRouterModel) => m.id === currentC)) return currentC;
+        const storedC = localStorage.getItem(STORAGE_KEYS.comparisonModelC);
+        if (storedC && fetchedModels.some((m: OpenRouterModel) => m.id === storedC)) return storedC;
+        return fetchedModels[2]?.id || '';
+      });
     } catch (error) {
       console.error(error);
       toast({
@@ -649,6 +679,15 @@ export default function Home() {
     );
     setSystemPrompt(storedSystemPrompt ?? '');
 
+    const storedComparisonMode = localStorage.getItem(STORAGE_KEYS.comparisonMode);
+    if (storedComparisonMode === 'dual' || storedComparisonMode === 'triple') {
+      setComparisonMode(storedComparisonMode);
+    }
+    const storedModelB = localStorage.getItem(STORAGE_KEYS.comparisonModelB);
+    if (storedModelB) setComparisonModelB(storedModelB);
+    const storedModelC = localStorage.getItem(STORAGE_KEYS.comparisonModelC);
+    if (storedModelC) setComparisonModelC(storedModelC);
+
     if (storedOpenRouterApiKey) {
       void fetchOpenRouterModels(storedOpenRouterApiKey);
       void loadKeyInfo(storedOpenRouterApiKey);
@@ -683,6 +722,22 @@ export default function Home() {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.comparisonMode, comparisonMode);
+  }, [comparisonMode]);
+
+  useEffect(() => {
+    if (comparisonModelB) {
+      localStorage.setItem(STORAGE_KEYS.comparisonModelB, comparisonModelB);
+    }
+  }, [comparisonModelB]);
+
+  useEffect(() => {
+    if (comparisonModelC) {
+      localStorage.setItem(STORAGE_KEYS.comparisonModelC, comparisonModelC);
+    }
+  }, [comparisonModelC]);
 
 
   const handleToggleSidebar = useCallback(() => {
@@ -770,6 +825,8 @@ export default function Home() {
           systemPrompt,
           webSearchEnabled,
           reasoningEffort,
+          comparisonMode,
+          comparisonModelIds: [selectedModel, comparisonModelB, comparisonModelC].filter(Boolean),
         };
 
         const filtered = prevSessions.filter((s) => s.id !== sessionId);
@@ -781,7 +838,16 @@ export default function Home() {
         return nextSessions;
       });
     },
-    [activeSessionId, selectedModel, systemPrompt, webSearchEnabled, reasoningEffort]
+    [
+      activeSessionId,
+      selectedModel,
+      systemPrompt,
+      webSearchEnabled,
+      reasoningEffort,
+      comparisonMode,
+      comparisonModelB,
+      comparisonModelC,
+    ]
   );
 
   const handleSelectSession = async (id: string) => {
@@ -816,6 +882,16 @@ export default function Home() {
     }
     if (target.reasoningEffort !== undefined) {
       setReasoningEffort(target.reasoningEffort);
+    }
+    if (target.comparisonMode) {
+      setComparisonMode(target.comparisonMode);
+    } else {
+      setComparisonMode('single');
+    }
+    if (target.comparisonModelIds && target.comparisonModelIds.length > 0) {
+      if (target.comparisonModelIds[0]) setSelectedOpenRouterModel(target.comparisonModelIds[0]);
+      if (target.comparisonModelIds[1]) setComparisonModelB(target.comparisonModelIds[1]);
+      if (target.comparisonModelIds[2]) setComparisonModelC(target.comparisonModelIds[2]);
     }
 
     setPendingAttachments([]);
@@ -1128,6 +1204,184 @@ export default function Home() {
     abortControllerRef.current = controller;
 
     try {
+      if (comparisonMode !== 'single') {
+        const activeModels = (
+          comparisonMode === 'dual'
+            ? [selectedModel, comparisonModelB]
+            : [selectedModel, comparisonModelB, comparisonModelC]
+        ).filter(Boolean);
+
+        if (activeModels.length > 1) {
+          const initialComparisonResponses: ComparisonResponse[] = activeModels.map((mId) => ({
+            modelId: mId,
+            content: '',
+            reasoning: '',
+            isStreaming: true,
+          }));
+
+          const comparisonAssistantMsg: Message = {
+            role: 'assistant',
+            content: '',
+            comparisonResponses: initialComparisonResponses,
+          };
+
+          const finalMessages = [...newMessages, comparisonAssistantMsg];
+          setMessages(finalMessages);
+
+          await Promise.allSettled(
+            activeModels.map(async (mId, modelIndex) => {
+              let reasoningStartTime: number | null = null;
+              const modelMeta = openRouterModels.find((m) => m.id === mId);
+              const pricing = modelMeta?.pricing;
+              const modelOpts = modelMeta ? getModelReasoningEffortOptions(modelMeta) : [];
+              const modelEffort = modelMeta ? getModelDefaultReasoningEffort(modelMeta, modelOpts) : undefined;
+
+              const supportsImages = modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
+              const supportsFiles = modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
+
+              // Construct per-model sanitized history
+              const modelHistory = newMessages.map((msg) => {
+                if (msg.role === 'user') {
+                  if (!supportsImages && !supportsFiles && msg.attachments?.length) {
+                    return { role: msg.role, content: msg.content };
+                  }
+                  return toOpenRouterMessage(msg);
+                }
+                if (msg.comparisonResponses) {
+                  const matching = msg.comparisonResponses.find((cr) => cr.modelId === mId);
+                  return {
+                    role: 'assistant' as const,
+                    content: matching?.content || msg.content,
+                  };
+                }
+                return { role: 'assistant' as const, content: msg.content };
+              });
+
+              try {
+                await streamChatCompletion({
+                  apiKey: openRouterApiKey,
+                  modelId: mId,
+                  messages: modelHistory,
+                  systemPrompt,
+                  webSearchEnabled,
+                  reasoningEffort: modelEffort,
+                  signal: controller.signal,
+                  onTextChunk(chunk) {
+                    setMessages((prev) => {
+                      const updated = [...prev];
+                      const last = updated[updated.length - 1];
+                      if (!last || !last.comparisonResponses) return prev;
+                      const nextComp = [...last.comparisonResponses];
+                      if (nextComp[modelIndex]) {
+                        nextComp[modelIndex] = {
+                          ...nextComp[modelIndex],
+                          content: nextComp[modelIndex].content + chunk,
+                          isStreaming: true,
+                        };
+                      }
+                      updated[updated.length - 1] = {
+                        ...last,
+                        comparisonResponses: nextComp,
+                      };
+                      return updated;
+                    });
+                  },
+                  onReasoningChunk(chunk) {
+                    if (!reasoningStartTime) reasoningStartTime = Date.now();
+                    setMessages((prev) => {
+                      const updated = [...prev];
+                      const last = updated[updated.length - 1];
+                      if (!last || !last.comparisonResponses) return prev;
+                      const nextComp = [...last.comparisonResponses];
+                      if (nextComp[modelIndex]) {
+                        nextComp[modelIndex] = {
+                          ...nextComp[modelIndex],
+                          reasoning: (nextComp[modelIndex].reasoning || '') + chunk,
+                          isStreaming: true,
+                        };
+                      }
+                      updated[updated.length - 1] = {
+                        ...last,
+                        comparisonResponses: nextComp,
+                      };
+                      return updated;
+                    });
+                  },
+                  onUsage(usage) {
+                    const messageUsage = getMessageUsage(usage, pricing);
+                    if (!messageUsage) return;
+                    setMessages((prev) => {
+                      const updated = [...prev];
+                      const last = updated[updated.length - 1];
+                      if (!last || !last.comparisonResponses) return prev;
+                      const nextComp = [...last.comparisonResponses];
+                      if (nextComp[modelIndex]) {
+                        nextComp[modelIndex] = {
+                          ...nextComp[modelIndex],
+                          usage: messageUsage,
+                        };
+                      }
+                      updated[updated.length - 1] = {
+                        ...last,
+                        comparisonResponses: nextComp,
+                      };
+                      return updated;
+                    });
+                  },
+                });
+
+                const finalDuration = reasoningStartTime ? Date.now() - reasoningStartTime : undefined;
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (!last || !last.comparisonResponses) return prev;
+                  const nextComp = [...last.comparisonResponses];
+                  if (nextComp[modelIndex]) {
+                    nextComp[modelIndex] = {
+                      ...nextComp[modelIndex],
+                      isStreaming: false,
+                      reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
+                    };
+                  }
+                  updated[updated.length - 1] = {
+                    ...last,
+                    comparisonResponses: nextComp,
+                  };
+                  return updated;
+                });
+              } catch (err: unknown) {
+                if (err instanceof DOMException && err.name === 'AbortError') return;
+                const errMsg = err instanceof Error ? err.message : 'Generation failed';
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (!last || !last.comparisonResponses) return prev;
+                  const nextComp = [...last.comparisonResponses];
+                  if (nextComp[modelIndex]) {
+                    nextComp[modelIndex] = {
+                      ...nextComp[modelIndex],
+                      isStreaming: false,
+                      error: errMsg,
+                    };
+                  }
+                  updated[updated.length - 1] = {
+                    ...last,
+                    comparisonResponses: nextComp,
+                  };
+                  return updated;
+                });
+              }
+            })
+          );
+
+          setMessages((latest) => {
+            void persistCurrentSession(latest);
+            return latest;
+          });
+          return;
+        }
+      }
+
       if (selectedModelOutputsImage && !hasAttachments) {
         const response = await fetch('/api/openrouter/api/v1/images', {
           method: 'POST',
@@ -1239,6 +1493,170 @@ export default function Home() {
       if (reasoningStartRef.current) {
         reasoningStartRef.current = null;
       }
+      void loadKeyInfo(openRouterApiKey);
+    }
+  };
+
+  const handlePickWinner = (messageIndex: number, winnerModelId: string) => {
+    setMessages((prev) => {
+      const updated = [...prev];
+      const target = updated[messageIndex];
+      if (target) {
+        updated[messageIndex] = {
+          ...target,
+          winnerModelId: target.winnerModelId === winnerModelId ? undefined : winnerModelId,
+        };
+        void persistCurrentSession(updated);
+      }
+      return updated;
+    });
+    const modelName = openRouterModels.find((m) => m.id === winnerModelId)?.name || winnerModelId;
+    toast({
+      title: 'Winner Selected',
+      description: `Selected ${modelName} as the preferred response.`,
+      duration: 2000,
+    });
+  };
+
+  const handleRetryComparisonModel = async (messageIndex: number, modelId: string) => {
+    if (isLoading || !openRouterApiKey.trim()) return;
+    const targetMsg = messages[messageIndex];
+    if (!targetMsg || !targetMsg.comparisonResponses) return;
+
+    const modelIndex = targetMsg.comparisonResponses.findIndex((cr) => cr.modelId === modelId);
+    if (modelIndex === -1) return;
+
+    setMessages((prev) => {
+      const updated = [...prev];
+      const target = updated[messageIndex];
+      if (!target || !target.comparisonResponses) return prev;
+      const nextComp = [...target.comparisonResponses];
+      nextComp[modelIndex] = {
+        modelId,
+        content: '',
+        reasoning: '',
+        isStreaming: true,
+        error: undefined,
+      };
+      updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+      return updated;
+    });
+
+    setIsLoading(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const historyUpTo = messages.slice(0, messageIndex).map((msg) => {
+      if (msg.role === 'user') return toOpenRouterMessage(msg);
+      if (msg.comparisonResponses) {
+        const match = msg.comparisonResponses.find((cr) => cr.modelId === modelId);
+        return { role: 'assistant' as const, content: match?.content || msg.content };
+      }
+      return { role: 'assistant' as const, content: msg.content };
+    });
+
+    const modelMeta = openRouterModels.find((m) => m.id === modelId);
+    const pricing = modelMeta?.pricing;
+    const modelOpts = modelMeta ? getModelReasoningEffortOptions(modelMeta) : [];
+    const modelEffort = modelMeta ? getModelDefaultReasoningEffort(modelMeta, modelOpts) : undefined;
+    let reasoningStartTime: number | null = null;
+
+    try {
+      await streamChatCompletion({
+        apiKey: openRouterApiKey,
+        modelId,
+        messages: historyUpTo,
+        systemPrompt,
+        webSearchEnabled,
+        reasoningEffort: modelEffort,
+        signal: controller.signal,
+        onTextChunk(chunk) {
+          setMessages((prev) => {
+            const updated = [...prev];
+            const target = updated[messageIndex];
+            if (!target || !target.comparisonResponses) return prev;
+            const nextComp = [...target.comparisonResponses];
+            if (nextComp[modelIndex]) {
+              nextComp[modelIndex] = {
+                ...nextComp[modelIndex],
+                content: nextComp[modelIndex].content + chunk,
+                isStreaming: true,
+              };
+            }
+            updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+            return updated;
+          });
+        },
+        onReasoningChunk(chunk) {
+          if (!reasoningStartTime) reasoningStartTime = Date.now();
+          setMessages((prev) => {
+            const updated = [...prev];
+            const target = updated[messageIndex];
+            if (!target || !target.comparisonResponses) return prev;
+            const nextComp = [...target.comparisonResponses];
+            if (nextComp[modelIndex]) {
+              nextComp[modelIndex] = {
+                ...nextComp[modelIndex],
+                reasoning: (nextComp[modelIndex].reasoning || '') + chunk,
+                isStreaming: true,
+              };
+            }
+            updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+            return updated;
+          });
+        },
+        onUsage(usage) {
+          const messageUsage = getMessageUsage(usage, pricing);
+          if (!messageUsage) return;
+          setMessages((prev) => {
+            const updated = [...prev];
+            const target = updated[messageIndex];
+            if (!target || !target.comparisonResponses) return prev;
+            const nextComp = [...target.comparisonResponses];
+            if (nextComp[modelIndex]) {
+              nextComp[modelIndex] = { ...nextComp[modelIndex], usage: messageUsage };
+            }
+            updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+            return updated;
+          });
+        },
+      });
+
+      const finalDuration = reasoningStartTime ? Date.now() - reasoningStartTime : undefined;
+      setMessages((prev) => {
+        const updated = [...prev];
+        const target = updated[messageIndex];
+        if (!target || !target.comparisonResponses) return prev;
+        const nextComp = [...target.comparisonResponses];
+        if (nextComp[modelIndex]) {
+          nextComp[modelIndex] = {
+            ...nextComp[modelIndex],
+            isStreaming: false,
+            reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
+          };
+        }
+        updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+        void persistCurrentSession(updated);
+        return updated;
+      });
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const errMsg = err instanceof Error ? err.message : 'Retry failed';
+      setMessages((prev) => {
+        const updated = [...prev];
+        const target = updated[messageIndex];
+        if (!target || !target.comparisonResponses) return prev;
+        const nextComp = [...target.comparisonResponses];
+        if (nextComp[modelIndex]) {
+          nextComp[modelIndex] = { ...nextComp[modelIndex], isStreaming: false, error: errMsg };
+        }
+        updated[messageIndex] = { ...target, comparisonResponses: nextComp };
+        void persistCurrentSession(updated);
+        return updated;
+      });
+    } finally {
+      setIsLoading(false);
+      abortControllerRef.current = null;
       void loadKeyInfo(openRouterApiKey);
     }
   };
@@ -1677,6 +2095,15 @@ export default function Home() {
       return;
     }
 
+    const hasComparisons = messages.some(
+      (m) => m.comparisonResponses && m.comparisonResponses.length > 0
+    );
+
+    if (hasComparisons) {
+      setIsExportDialogOpen(true);
+      return;
+    }
+
     const currentSession = sessions.find((s) => s.id === activeSessionId);
     const sessionTitle = currentSession?.title || 'Prince AI Studio Export';
 
@@ -1819,29 +2246,179 @@ export default function Home() {
             </div>
           </div>
 
-        {/* Center: Model Selector Pill */}
-        <div className="flex items-center">
+        {/* Center: Comparison Mode Toggle + Model Selector Pills */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Mode Selector (1x Single / 2x Dual / 3x Triple Arena) */}
+          <div className="flex items-center rounded-full border border-border/50 bg-muted/40 p-0.5 backdrop-blur-xl shadow-xs dark:border-white/10 dark:bg-white/[0.04]">
+            <button
+              type="button"
+              onClick={() => setComparisonMode('single')}
+              className={cn(
+                'rounded-full px-2 py-0.5 text-[11px] font-semibold transition-all',
+                comparisonMode === 'single'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+              title="Single chat mode (1x)"
+            >
+              1x
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setComparisonMode('dual');
+                if (!comparisonModelB && openRouterModels.length > 1) {
+                  setComparisonModelB(openRouterModels[1].id);
+                }
+              }}
+              className={cn(
+                'flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition-all',
+                comparisonMode === 'dual'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+              title="Dual model comparison (2x Arena)"
+            >
+              <Columns2 className="h-3 w-3" />
+              <span>2x</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setComparisonMode('triple');
+                if (!comparisonModelB && openRouterModels.length > 1) {
+                  setComparisonModelB(openRouterModels[1].id);
+                }
+                if (!comparisonModelC && openRouterModels.length > 2) {
+                  setComparisonModelC(openRouterModels[2].id);
+                }
+              }}
+              className={cn(
+                'flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition-all',
+                comparisonMode === 'triple'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+              title="Triple model comparison (3x Arena)"
+            >
+              <Columns3 className="h-3 w-3" />
+              <span>3x</span>
+            </button>
+          </div>
+
           <Popover open={isModelPickerOpen} onOpenChange={setIsModelPickerOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className="group inline-flex max-w-[200px] items-center gap-1.5 rounded-full border border-border/50 bg-card/60 px-3.5 py-1.5 text-xs font-medium text-foreground backdrop-blur-xl shadow-[0_2px_12px_rgba(0,0,0,0.03),inset_0_1px_1px_rgba(255,255,255,0.2)] transition-all hover:border-border/80 hover:bg-card/90 sm:max-w-[280px] dark:border-white/10 dark:bg-white/[0.04] dark:shadow-[0_2px_16px_rgba(0,0,0,0.3),inset_0_1px_1px_rgba(255,255,255,0.08)] dark:hover:bg-white/[0.08]"
-                aria-label="Choose model"
-              >
-                <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">
-                  {selectedModelMetadata?.name || selectedOpenRouterModel || 'Choose model'}
-                </span>
-                <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
-              </button>
-            </PopoverTrigger>
+            <PopoverAnchor asChild>
+              <div className="flex items-center gap-1">
+                {/* Slot 0: Model A */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveModelPickerSlot(0);
+                    setIsModelPickerOpen(true);
+                  }}
+                  className={cn(
+                    'group inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-xl shadow-[0_2px_12px_rgba(0,0,0,0.03),inset_0_1px_1px_rgba(255,255,255,0.2)] transition-all dark:border-white/10 dark:shadow-[0_2px_16px_rgba(0,0,0,0.3),inset_0_1px_1px_rgba(255,255,255,0.08)]',
+                    comparisonMode === 'single'
+                      ? 'max-w-[180px] sm:max-w-[260px]'
+                      : comparisonMode === 'dual'
+                      ? 'max-w-[120px] sm:max-w-[170px]'
+                      : 'max-w-[100px] sm:max-w-[130px]',
+                    isModelPickerOpen && (activeModelPickerSlot === 0 || activeModelPickerSlot === null)
+                      ? 'border-primary/80 bg-primary/10 text-primary ring-1 ring-primary/30'
+                      : 'border-border/50 bg-card/60 text-foreground hover:border-border/80 hover:bg-card/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.08]'
+                  )}
+                  aria-label="Choose Model A"
+                >
+                  {comparisonMode !== 'single' ? (
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-primary/20 text-[9px] font-bold text-primary">
+                      A
+                    </span>
+                  ) : (
+                    <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="truncate">
+                    {selectedModelMetadata?.name || selectedOpenRouterModel || 'Choose model'}
+                  </span>
+                  <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground transition-transform" />
+                </button>
+
+                {/* Slot 1: Model B (Dual or Triple) */}
+                {comparisonMode !== 'single' && (
+                  <>
+                    <span className="text-[10px] font-extrabold text-muted-foreground/50">VS</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModelPickerSlot(1);
+                        setIsModelPickerOpen(true);
+                      }}
+                      className={cn(
+                        'group inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-xl shadow-[0_2px_12px_rgba(0,0,0,0.03),inset_0_1px_1px_rgba(255,255,255,0.2)] transition-all dark:border-white/10 dark:shadow-[0_2px_16px_rgba(0,0,0,0.3),inset_0_1px_1px_rgba(255,255,255,0.08)]',
+                        comparisonMode === 'dual'
+                          ? 'max-w-[120px] sm:max-w-[170px]'
+                          : 'max-w-[100px] sm:max-w-[130px]',
+                        isModelPickerOpen && activeModelPickerSlot === 1
+                          ? 'border-indigo-500/80 bg-indigo-500/10 text-indigo-500 ring-1 ring-indigo-500/30'
+                          : 'border-border/50 bg-card/60 text-foreground hover:border-border/80 hover:bg-card/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.08]'
+                      )}
+                      aria-label="Choose Model B"
+                    >
+                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-[9px] font-bold text-indigo-500">
+                        B
+                      </span>
+                      <span className="truncate">
+                        {openRouterModels.find((m) => m.id === comparisonModelB)?.name || comparisonModelB || 'Model B'}
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground transition-transform" />
+                    </button>
+                  </>
+                )}
+
+                {/* Slot 2: Model C (Triple) */}
+                {comparisonMode === 'triple' && (
+                  <>
+                    <span className="text-[10px] font-extrabold text-muted-foreground/50">VS</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveModelPickerSlot(2);
+                        setIsModelPickerOpen(true);
+                      }}
+                      className={cn(
+                        'group inline-flex max-w-[100px] sm:max-w-[130px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-xl shadow-[0_2px_12px_rgba(0,0,0,0.03),inset_0_1px_1px_rgba(255,255,255,0.2)] transition-all dark:border-white/10 dark:shadow-[0_2px_16px_rgba(0,0,0,0.3),inset_0_1px_1px_rgba(255,255,255,0.08)]',
+                        isModelPickerOpen && activeModelPickerSlot === 2
+                          ? 'border-emerald-500/80 bg-emerald-500/10 text-emerald-500 ring-1 ring-emerald-500/30'
+                          : 'border-border/50 bg-card/60 text-foreground hover:border-border/80 hover:bg-card/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.08]'
+                      )}
+                      aria-label="Choose Model C"
+                    >
+                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-[9px] font-bold text-emerald-500">
+                        C
+                      </span>
+                      <span className="truncate">
+                        {openRouterModels.find((m) => m.id === comparisonModelC)?.name || comparisonModelC || 'Model C'}
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground transition-transform" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </PopoverAnchor>
             <PopoverContent
               align="center"
               className="w-[min(94vw,34rem)] rounded-2xl border border-border/60 bg-popover/80 p-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.15),inset_0_1px_1px_rgba(255,255,255,0.2)] backdrop-blur-2xl dark:border-white/10 dark:bg-zinc-900/80 dark:shadow-[0_24px_70px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.08)]"
             >
               <div className="mb-2 flex items-center justify-between gap-2 px-1">
                 <div>
-                  <p className="text-xs font-semibold text-foreground">Select Model</p>
+                  <p className="text-xs font-semibold text-foreground">
+                    {activeModelPickerSlot === 1
+                      ? 'Select Model B (Arena)'
+                      : activeModelPickerSlot === 2
+                      ? 'Select Model C (Arena)'
+                      : comparisonMode !== 'single'
+                      ? 'Select Model A (Arena)'
+                      : 'Select Model'}
+                  </p>
                   <p className="text-[11px] text-muted-foreground">Search available OpenRouter models</p>
                 </div>
                 <Button
@@ -1896,7 +2473,13 @@ export default function Home() {
               <div className="max-h-[min(50vh,24rem)] overflow-y-auto rounded-xl border border-border/50 bg-background/50 divide-y divide-border/40">
                 {filteredOpenRouterModels.length > 0 ? (
                   filteredOpenRouterModels.map((model) => {
-                    const isSelected = model.id === selectedOpenRouterModel;
+                    const activeSlotModelId =
+                      activeModelPickerSlot === 1
+                        ? comparisonModelB
+                        : activeModelPickerSlot === 2
+                        ? comparisonModelC
+                        : selectedOpenRouterModel;
+                    const isSelected = model.id === activeSlotModelId;
                     const inputPrice = formatPricePerMillion(model.pricing?.prompt);
                     const outputPrice = formatPricePerMillion(model.pricing?.completion);
 
@@ -1905,10 +2488,16 @@ export default function Home() {
                         key={model.id}
                         type="button"
                         onClick={() => {
-                          setSelectedOpenRouterModel(model.id);
-                          const nextOptions = getModelReasoningEffortOptions(model);
-                          const nextDefault = getModelDefaultReasoningEffort(model, nextOptions);
-                          setReasoningEffort(nextDefault);
+                          if (activeModelPickerSlot === 1) {
+                            setComparisonModelB(model.id);
+                          } else if (activeModelPickerSlot === 2) {
+                            setComparisonModelC(model.id);
+                          } else {
+                            setSelectedOpenRouterModel(model.id);
+                            const nextOptions = getModelReasoningEffortOptions(model);
+                            const nextDefault = getModelDefaultReasoningEffort(model, nextOptions);
+                            setReasoningEffort(nextDefault);
+                          }
                           setIsModelPickerOpen(false);
                         }}
                         className={cn(
@@ -2083,20 +2672,47 @@ export default function Home() {
       {/* Main Conversation Area */}
       <main className="relative min-h-0 flex-1 overflow-hidden">
         <ScrollArea ref={scrollAreaRef} className="h-full">
-          <div className="mx-auto min-h-full w-full max-w-3xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+          <div
+            className={cn(
+              'mx-auto min-h-full w-full space-y-6 px-4 py-6 transition-all duration-200 sm:px-6 sm:py-8',
+              comparisonMode === 'triple'
+                ? 'max-w-7xl'
+                : comparisonMode === 'dual'
+                ? 'max-w-6xl'
+                : 'max-w-3xl'
+            )}
+          >
             {/* Empty State */}
             {messages.length === 0 ? (
               <div className="flex min-h-[calc(100vh-220px)] flex-col items-center justify-center text-center">
                 <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-border/80 bg-muted/40 text-foreground shadow-2xs">
-                  <Bot className="h-5 w-5" />
+                  {comparisonMode === 'single' ? (
+                    <Bot className="h-5 w-5" />
+                  ) : (
+                    <Split className="h-5 w-5 text-primary" />
+                  )}
                 </div>
                 <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-                  What would you like to explore?
+                  {comparisonMode === 'single'
+                    ? 'What would you like to explore?'
+                    : comparisonMode === 'dual'
+                    ? 'Dual Model Arena'
+                    : 'Triple Model Arena'}
                 </h2>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {selectedModelMetadata?.name || selectedOpenRouterModel
-                    ? `Ready with ${selectedModelMetadata?.name || selectedOpenRouterModel}`
-                    : 'Choose a model from the top to begin'}
+                <p className="mt-1 text-xs text-muted-foreground max-w-md">
+                  {comparisonMode === 'single'
+                    ? selectedModelMetadata?.name || selectedOpenRouterModel
+                      ? `Ready with ${selectedModelMetadata?.name || selectedOpenRouterModel}`
+                      : 'Choose a model from the top to begin'
+                    : comparisonMode === 'dual'
+                    ? `Comparing ${selectedModelMetadata?.name || selectedOpenRouterModel || 'Model A'} vs ${
+                        openRouterModels.find((m) => m.id === comparisonModelB)?.name || comparisonModelB || 'Model B'
+                      }`
+                    : `Comparing ${selectedModelMetadata?.name || selectedOpenRouterModel || 'Model A'} vs ${
+                        openRouterModels.find((m) => m.id === comparisonModelB)?.name || comparisonModelB || 'Model B'
+                      } vs ${
+                        openRouterModels.find((m) => m.id === comparisonModelC)?.name || comparisonModelC || 'Model C'
+                      }`}
                 </p>
 
                 {!openRouterApiKey.trim() ? (
@@ -2132,25 +2748,41 @@ export default function Home() {
             ) : null}
 
             {/* Messages */}
-            {messages.map((message, index) => (
-              <ChatMessageItem
-                key={index}
-                message={message}
-                index={index}
-                totalMessages={messages.length}
-                isCurrentlyStreaming={isLoading && index === messages.length - 1}
-                isLoading={isLoading}
-                isEditing={editingMessageIndex === index}
-                editingMessageContent={editingMessageContent}
-                onEditMessage={handleEditMessage}
-                onSaveEdit={() => void handleSaveEdit()}
-                onCancelEdit={handleCancelEdit}
-                onEditingContentChange={(val) => setEditingMessageContent(val)}
-                onCopy={handleCopy}
-                onRegenerate={(idx) => void handleRegenerate(idx)}
-                onOpenRetryPicker={handleOpenRetryPicker}
-              />
-            ))}
+            {messages.map((message, index) => {
+              if (message.comparisonResponses && message.comparisonResponses.length > 0) {
+                return (
+                  <ComparisonMessageItem
+                    key={index}
+                    message={message}
+                    index={index}
+                    models={openRouterModels}
+                    onPickWinner={handlePickWinner}
+                    onRetryModel={handleRetryComparisonModel}
+                    onCopy={handleCopy}
+                  />
+                );
+              }
+
+              return (
+                <ChatMessageItem
+                  key={index}
+                  message={message}
+                  index={index}
+                  totalMessages={messages.length}
+                  isCurrentlyStreaming={isLoading && index === messages.length - 1}
+                  isLoading={isLoading}
+                  isEditing={editingMessageIndex === index}
+                  editingMessageContent={editingMessageContent}
+                  onEditMessage={handleEditMessage}
+                  onSaveEdit={() => void handleSaveEdit()}
+                  onCancelEdit={handleCancelEdit}
+                  onEditingContentChange={(val) => setEditingMessageContent(val)}
+                  onCopy={handleCopy}
+                  onRegenerate={(idx) => void handleRegenerate(idx)}
+                  onOpenRetryPicker={handleOpenRetryPicker}
+                />
+              );
+            })}
 
             {/* Inline Error & Retry Banner */}
             {!isLoading &&
@@ -2420,6 +3052,15 @@ export default function Home() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Comparison Export Dialog */}
+      <ExportDialog
+        open={isExportDialogOpen}
+        onOpenChange={setIsExportDialogOpen}
+        session={sessions.find((s) => s.id === activeSessionId) || null}
+        messages={messages}
+        models={openRouterModels}
+      />
 
       {/* Search Conversations Modal (Accessible via Header Button or Ctrl+K) */}
       <SearchChatsDialog
