@@ -162,7 +162,7 @@ const MARKDOWN_COMPONENTS = {
       <CodeSnippet className={className}>{children}</CodeSnippet>
     ) : (
       <code
-        className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[12px] text-foreground"
+        className="rounded-md border border-border/50 bg-muted/40 px-1.5 py-0.5 font-mono text-[11.5px] text-foreground backdrop-blur-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.08)] dark:border-white/10 dark:bg-white/[0.04]"
         {...props}
       >
         {children}
@@ -240,7 +240,7 @@ function ChatMessageItemComponent({
 
           {/* Inline Editing vs Normal View */}
           {isEditing ? (
-            <div className="w-full min-w-[260px] rounded-2xl border border-border/80 bg-muted/40 p-2.5 sm:min-w-[340px]">
+            <div className="w-full min-w-[260px] rounded-2xl border border-border/60 bg-card/75 p-2.5 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.06),inset_0_1px_1px_rgba(255,255,255,0.2)] dark:border-white/10 dark:bg-zinc-900/60 dark:shadow-[0_8px_32px_rgba(0,0,0,0.35),inset_0_1px_1px_rgba(255,255,255,0.08)] sm:min-w-[340px]">
               <Textarea
                 value={editingMessageContent}
                 onChange={(e) => onEditingContentChange(e.target.value)}
@@ -252,7 +252,7 @@ function ChatMessageItemComponent({
                     onCancelEdit();
                   }
                 }}
-                className="min-h-[64px] resize-y rounded-xl border-border/60 bg-background text-xs"
+                className="min-h-[64px] resize-y rounded-xl border-border/50 bg-background/60 p-2 text-xs backdrop-blur-md placeholder:text-muted-foreground/60 dark:border-white/10 dark:bg-white/[0.04]"
                 placeholder="Edit your prompt..."
                 autoFocus
               />

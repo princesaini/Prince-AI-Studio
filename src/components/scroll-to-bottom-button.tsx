@@ -55,7 +55,7 @@ export function ScrollToBottomButton({ scrollAreaRef }: ScrollToBottomButtonProp
       onClick={scrollToBottom}
       aria-label="Scroll to bottom"
       title="Scroll to bottom"
-      className="absolute bottom-4 right-6 z-20 h-8 w-8 rounded-full border border-border/70 bg-background/90 shadow-md backdrop-blur-md hover:bg-muted"
+      className="absolute bottom-4 right-6 z-20 h-8 w-8 rounded-full border border-border/50 bg-background/70 shadow-[0_4px_16px_rgba(0,0,0,0.1),inset_0_1px_1px_rgba(255,255,255,0.25)] backdrop-blur-xl transition-all hover:scale-105 hover:bg-background/90 dark:border-white/10 dark:bg-zinc-900/70 dark:shadow-[0_4px_20px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.08)] dark:hover:bg-zinc-800/80"
     >
       <ArrowDown className="h-3.5 w-3.5" />
     </Button>

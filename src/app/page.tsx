@@ -2213,7 +2213,7 @@ export default function Home() {
         open={isOpenRouterDialogOpen}
         onOpenChange={setIsOpenRouterDialogOpen}
       >
-        <DialogContent className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xl sm:max-w-md">
+        <DialogContent className="rounded-2xl border border-border/60 bg-popover/85 p-5 shadow-[0_24px_70px_rgba(0,0,0,0.2),inset_0_1px_1px_rgba(255,255,255,0.25)] backdrop-blur-2xl sm:max-w-md dark:border-white/10 dark:bg-zinc-900/85 dark:shadow-[0_24px_70px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.08)]">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">
               OpenRouter API Key
@@ -2245,13 +2245,13 @@ export default function Home() {
                 value={openRouterApiKey}
                 onChange={(event) => setOpenRouterApiKey(event.target.value)}
                 placeholder="sk-or-v1-..."
-                className="h-9 rounded-xl border-border/80 bg-muted/40 font-mono text-xs"
+                className="h-9 rounded-xl border-border/60 bg-muted/40 font-mono text-xs backdrop-blur-md dark:border-white/10 dark:bg-white/[0.04]"
               />
             </div>
 
             {/* Live Account & Key Health Card */}
             {openRouterApiKey.trim() ? (
-              <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/30 p-3 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-border/60 bg-muted/30 p-3 text-xs backdrop-blur-md shadow-[inset_0_1px_1px_rgba(255,255,255,0.15)] dark:border-white/10 dark:bg-white/[0.03] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.06)]">
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 font-medium text-foreground">
                     <Wallet className="h-3.5 w-3.5 text-emerald-500" />
@@ -2275,7 +2275,7 @@ export default function Home() {
                   </div>
                 ) : openRouterKeyInfo ? (
                   <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div className="rounded-lg border border-border/50 bg-background/60 p-2">
+                    <div className="rounded-xl border border-border/50 bg-background/50 p-2.5 backdrop-blur-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] dark:border-white/10 dark:bg-white/[0.03]">
                       <p className="text-[10px] text-muted-foreground">Remaining Credits</p>
                       <p className="mt-0.5 font-mono text-sm font-semibold text-emerald-600 dark:text-emerald-400">
                         {openRouterKeyInfo.remaining_credits !== null && openRouterKeyInfo.remaining_credits !== undefined
@@ -2286,7 +2286,7 @@ export default function Home() {
                       </p>
                     </div>
 
-                    <div className="rounded-lg border border-border/50 bg-background/60 p-2">
+                    <div className="rounded-xl border border-border/50 bg-background/50 p-2.5 backdrop-blur-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] dark:border-white/10 dark:bg-white/[0.03]">
                       <p className="text-[10px] text-muted-foreground">Key Usage</p>
                       <p className="mt-0.5 font-mono text-sm font-semibold text-foreground">
                         ${(openRouterKeyInfo.usage ?? 0).toFixed(4)}
@@ -2348,7 +2348,7 @@ export default function Home() {
           }
         }}
       >
-        <DialogContent className="rounded-2xl border border-border/80 bg-card p-5 shadow-2xl sm:max-w-lg">
+        <DialogContent className="rounded-2xl border border-border/60 bg-popover/85 p-5 shadow-[0_24px_70px_rgba(0,0,0,0.2),inset_0_1px_1px_rgba(255,255,255,0.25)] backdrop-blur-2xl sm:max-w-lg dark:border-white/10 dark:bg-zinc-900/85 dark:shadow-[0_24px_70px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.08)]">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">
               Retry with Another Model
@@ -2360,7 +2360,7 @@ export default function Home() {
 
           <div className="space-y-3 py-1">
             {retryTargetMessage?.modelId ? (
-              <p className="rounded-xl border border-border/60 bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+              <p className="rounded-xl border border-border/60 bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground backdrop-blur-md dark:border-white/10 dark:bg-white/[0.04]">
                 Original:{' '}
                 <span className="font-semibold text-foreground">
                   {openRouterModels.find((m) => m.id === retryTargetMessage.modelId)?.name || retryTargetMessage.modelId}
@@ -2374,11 +2374,11 @@ export default function Home() {
                 value={retryModelSearch}
                 onChange={(event) => setRetryModelSearch(event.target.value)}
                 placeholder="Search another model..."
-                className="h-9 rounded-xl border-border/60 bg-muted/30 pl-8 text-xs"
+                className="h-9 rounded-xl border-border/60 bg-muted/40 pl-8 text-xs backdrop-blur-md dark:border-white/10 dark:bg-white/[0.04]"
               />
             </div>
 
-            <div className="max-h-[min(50vh,20rem)] overflow-y-auto rounded-xl border border-border/50 bg-background/50 divide-y divide-border/40">
+            <div className="max-h-[min(50vh,20rem)] overflow-y-auto rounded-xl border border-border/50 bg-background/50 divide-y divide-border/40 backdrop-blur-md dark:border-white/10 dark:bg-white/[0.02]">
               {retryModels.length > 0 ? (
                 retryModels.map((model) => {
                   const inputPrice = formatPricePerMillion(model.pricing?.prompt);

@@ -217,7 +217,7 @@ export function ChatComposer({
                               disabled={isLoading}
                             >
                               <SelectTrigger
-                                className="h-7 w-auto gap-1 rounded-lg border border-border/50 bg-muted/40 px-2 text-xs font-medium text-foreground backdrop-blur-md shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)] transition-colors hover:bg-muted/70 hover:text-foreground focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 disabled:opacity-40 [&>svg:last-child]:h-3 [&>svg:last-child]:w-3 [&>svg:last-child]:opacity-50 dark:border-white/10 dark:bg-white/[0.04]"
+                                className="h-7 w-auto gap-1.5 rounded-full border border-border/50 bg-background/50 px-2.5 text-xs font-medium text-foreground backdrop-blur-xl shadow-[0_2px_8px_rgba(0,0,0,0.03),inset_0_1px_1px_rgba(255,255,255,0.2)] transition-all hover:border-border/80 hover:bg-background/80 hover:text-foreground focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 disabled:opacity-40 [&>svg:last-child]:h-3 [&>svg:last-child]:w-3 [&>svg:last-child]:opacity-50 dark:border-white/10 dark:bg-white/[0.04] dark:shadow-[0_2px_10px_rgba(0,0,0,0.2),inset_0_1px_1px_rgba(255,255,255,0.06)] dark:hover:bg-white/[0.08]"
                                 title="Reasoning effort"
                                 aria-label={`Reasoning effort: ${formatEffortLabel(effectiveReasoningEffort)}`}
                               >
@@ -226,14 +226,14 @@ export function ChatComposer({
                                   {formatEffortLabel(effectiveReasoningEffort)}
                                 </span>
                               </SelectTrigger>
-                              <SelectContent align="end" className="min-w-[140px] rounded-xl text-xs">
+                              <SelectContent align="end" className="min-w-[150px]">
                                 {reasoningEffortOptions.map((effort) => (
-                                  <SelectItem key={effort} value={effort} className="text-xs">
+                                  <SelectItem key={effort} value={effort} className="py-2">
                                     <span className="flex w-full items-center justify-between gap-3">
-                                      <span>{formatEffortLabel(effort)}</span>
+                                      <span className="font-medium">{formatEffortLabel(effort)}</span>
                                       {effort === modelDefaultEffort ? (
-                                        <span className="text-[10px] text-muted-foreground">
-                                          (Default)
+                                        <span className="rounded-md border border-border/40 bg-muted/60 px-1.5 py-0.2 text-[9px] text-muted-foreground font-mono">
+                                          Default
                                         </span>
                                       ) : null}
                                     </span>
