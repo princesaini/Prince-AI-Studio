@@ -661,45 +661,10 @@ export default function Home() {
 
         setSessions(storedSessions.map(stripHeavyPayload));
 
-        const savedActiveId =
-          localStorage.getItem(STORAGE_KEYS.activeSessionId) ??
-          localStorage.getItem('prince-chat-active-session-id');
-        const targetSession = storedSessions.find((s) => s.id === savedActiveId);
-
-        if (targetSession) {
-          setActiveSessionId(targetSession.id);
-          const fullSession = await getSession(targetSession.id);
-          setMessages(fullSession?.messages || targetSession.messages);
-          if (targetSession.modelId) {
-            setSelectedOpenRouterModel(targetSession.modelId);
-          }
-          if (targetSession.systemPrompt !== undefined) {
-            setSystemPrompt(targetSession.systemPrompt);
-          }
-          if (targetSession.webSearchEnabled !== undefined) {
-            setWebSearchEnabled(targetSession.webSearchEnabled);
-          }
-          if (targetSession.reasoningEffort !== undefined) {
-            setReasoningEffort(targetSession.reasoningEffort);
-          }
-        } else if (storedSessions.length > 0) {
-          const latest = storedSessions[0];
-          setActiveSessionId(latest.id);
-          const fullLatest = await getSession(latest.id);
-          setMessages(fullLatest?.messages || latest.messages);
-          if (latest.modelId) {
-            setSelectedOpenRouterModel(latest.modelId);
-          }
-          if (latest.systemPrompt !== undefined) {
-            setSystemPrompt(latest.systemPrompt);
-          }
-          if (latest.webSearchEnabled !== undefined) {
-            setWebSearchEnabled(latest.webSearchEnabled);
-          }
-          if (latest.reasoningEffort !== undefined) {
-            setReasoningEffort(latest.reasoningEffort);
-          }
-        }
+        // Always start with a new chat on application load.
+        // Clean up any previously stored active session id from localStorage.
+        localStorage.removeItem(STORAGE_KEYS.activeSessionId);
+        localStorage.removeItem('prince-chat-active-session-id');
       } catch (err) {
         console.error('Failed to initialize sessions', err);
       }
@@ -719,11 +684,6 @@ export default function Home() {
     };
   }, []);
 
-  useEffect(() => {
-    if (activeSessionId) {
-      localStorage.setItem(STORAGE_KEYS.activeSessionId, activeSessionId);
-    }
-  }, [activeSessionId]);
 
   const handleToggleSidebar = useCallback(() => {
     if (isMobile) {
