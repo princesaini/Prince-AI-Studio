@@ -227,11 +227,39 @@ const SUGGESTED_PROMPTS = [
   },
 ];
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException || error instanceof Error) &&
+    error.name === 'AbortError'
+  );
+}
+
+function getComparisonFallbackContent(message: Message): string {
+  if (!message.comparisonResponses?.length) {
+    return message.content;
+  }
+  if (message.winnerModelId) {
+    const winner = message.comparisonResponses.find(
+      (cr) => cr.modelId === message.winnerModelId && cr.content
+    );
+    if (winner) return winner.content;
+  }
+  const firstNonEmpty = message.comparisonResponses.find((cr) => cr.content);
+  return firstNonEmpty?.content || message.content;
+}
+
 function isImageAttachment(attachment: Attachment) {
   return attachment.kind === 'image';
 }
 
 function toOpenRouterMessage(message: Message) {
+  if (message.role === 'assistant' && message.comparisonResponses?.length) {
+    return {
+      role: 'assistant' as const,
+      content: getComparisonFallbackContent(message),
+    };
+  }
+
   if (!message.attachments?.length) {
     return { role: message.role, content: message.content };
   }
@@ -259,6 +287,28 @@ function toOpenRouterMessage(message: Message) {
       ),
     ],
   };
+}
+
+function toComparisonHistoryMessage(
+  message: Message,
+  modelId: string,
+  supportsImages: boolean,
+  supportsFiles: boolean
+) {
+  if (message.role === 'user') {
+    if (!supportsImages && !supportsFiles && message.attachments?.length) {
+      return { role: message.role, content: message.content };
+    }
+    return toOpenRouterMessage(message);
+  }
+  if (message.comparisonResponses?.length) {
+    const matching = message.comparisonResponses.find((cr) => cr.modelId === modelId);
+    return {
+      role: 'assistant' as const,
+      content: matching?.content || getComparisonFallbackContent(message),
+    };
+  }
+  return { role: 'assistant' as const, content: message.content };
 }
 
 const STORAGE_KEYS = {
@@ -365,6 +415,17 @@ export default function Home() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const attachmentInputRef = useRef<HTMLInputElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const sessionsRef = useRef<ChatSession[]>([]);
+  const selectedModelRef = useRef<string>('');
+  const comparisonModelBRef = useRef<string>('');
+  const comparisonModelCRef = useRef<string>('');
+  const persistRequestRef = useRef<string | null>(null);
+  const [persistNonce, setPersistNonce] = useState(0);
+
+  sessionsRef.current = sessions;
+  selectedModelRef.current = selectedOpenRouterModel;
+  comparisonModelBRef.current = comparisonModelB;
+  comparisonModelCRef.current = comparisonModelC;
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -585,50 +646,65 @@ export default function Home() {
       const fetchedModels = Array.isArray(data.data) ? data.data : [];
       setOpenRouterModels(fetchedModels);
 
-      setSelectedOpenRouterModel((currentModel) => {
-        let chosen = currentModel;
-        if (
-          currentModel &&
-          fetchedModels.some((model: OpenRouterModel) => model.id === currentModel)
-        ) {
-          chosen = currentModel;
-        } else {
-          const storedModel = localStorage.getItem(STORAGE_KEYS.openRouterModel);
-          if (
-            storedModel &&
-            fetchedModels.some((model: OpenRouterModel) => model.id === storedModel)
-          ) {
-            chosen = storedModel;
-          } else {
-            chosen = currentModel || storedModel || '';
-          }
-        }
+      const currentModel = selectedModelRef.current;
+      const storedModel = localStorage.getItem(STORAGE_KEYS.openRouterModel);
+      let chosen = currentModel;
+      if (
+        currentModel &&
+        fetchedModels.some((model: OpenRouterModel) => model.id === currentModel)
+      ) {
+        chosen = currentModel;
+      } else if (
+        storedModel &&
+        fetchedModels.some((model: OpenRouterModel) => model.id === storedModel)
+      ) {
+        chosen = storedModel;
+      } else {
+        chosen = currentModel || storedModel || '';
+      }
 
-        const modelMeta = fetchedModels.find((model: OpenRouterModel) => model.id === chosen);
-        if (modelMeta) {
-          const opts = getModelReasoningEffortOptions(modelMeta);
-          const def = getModelDefaultReasoningEffort(modelMeta, opts);
-          setReasoningEffort((currentEffort) =>
-            currentEffort && opts.includes(currentEffort) ? currentEffort : def
-          );
-        }
+      setSelectedOpenRouterModel(chosen);
 
-        return chosen;
-      });
+      const modelMeta = fetchedModels.find((model: OpenRouterModel) => model.id === chosen);
+      if (modelMeta) {
+        const opts = getModelReasoningEffortOptions(modelMeta);
+        const def = getModelDefaultReasoningEffort(modelMeta, opts);
+        setReasoningEffort((currentEffort) =>
+          currentEffort && opts.includes(currentEffort) ? currentEffort : def
+        );
+      }
 
-      setComparisonModelB((currentB) => {
-        if (currentB && fetchedModels.some((m: OpenRouterModel) => m.id === currentB)) return currentB;
-        const storedB = localStorage.getItem(STORAGE_KEYS.comparisonModelB);
-        if (storedB && fetchedModels.some((m: OpenRouterModel) => m.id === storedB)) return storedB;
-        return fetchedModels[1]?.id || '';
-      });
+      const currentB = comparisonModelBRef.current;
+      const storedB = localStorage.getItem(STORAGE_KEYS.comparisonModelB);
+      const resolvedB =
+        currentB &&
+        currentB !== chosen &&
+        fetchedModels.some((m: OpenRouterModel) => m.id === currentB)
+          ? currentB
+          : storedB &&
+              storedB !== chosen &&
+              fetchedModels.some((m: OpenRouterModel) => m.id === storedB)
+            ? storedB
+            : fetchedModels.find((m: OpenRouterModel) => m.id !== chosen)?.id || '';
+      setComparisonModelB(resolvedB);
 
-      setComparisonModelC((currentC) => {
-        if (currentC && fetchedModels.some((m: OpenRouterModel) => m.id === currentC)) return currentC;
-        const storedC = localStorage.getItem(STORAGE_KEYS.comparisonModelC);
-        if (storedC && fetchedModels.some((m: OpenRouterModel) => m.id === storedC)) return storedC;
-        return fetchedModels[2]?.id || '';
-      });
+      const currentC = comparisonModelCRef.current;
+      const storedC = localStorage.getItem(STORAGE_KEYS.comparisonModelC);
+      const resolvedC =
+        currentC &&
+        currentC !== chosen &&
+        currentC !== resolvedB &&
+        fetchedModels.some((m: OpenRouterModel) => m.id === currentC)
+          ? currentC
+          : storedC &&
+              storedC !== chosen &&
+              storedC !== resolvedB &&
+              fetchedModels.some((m: OpenRouterModel) => m.id === storedC)
+            ? storedC
+            : fetchedModels.find(
+                (m: OpenRouterModel) => m.id !== chosen && m.id !== resolvedB
+              )?.id || '';
+      setComparisonModelC(resolvedC);
     } catch (error) {
       console.error(error);
       toast({
@@ -803,40 +879,40 @@ export default function Home() {
         return;
       }
 
+      const existing = sessionsRef.current.find((s) => s.id === sessionId);
+      const firstUserMsg = updatedMessages.find((m) => m.role === 'user');
+      const defaultTitle = firstUserMsg
+        ? generateChatTitle(
+            firstUserMsg.content ||
+              firstUserMsg.attachments?.[0]?.name ||
+              'New Chat'
+          )
+        : 'New Chat';
+      const title = overrideTitle || existing?.title || defaultTitle;
+
+      const updatedSession: ChatSession = {
+        id: sessionId,
+        title,
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+        messages: updatedMessages,
+        modelId: selectedModel,
+        systemPrompt,
+        webSearchEnabled,
+        reasoningEffort,
+        comparisonMode,
+        comparisonModelIds: [selectedModel, comparisonModelB, comparisonModelC].filter(Boolean),
+      };
+
+      const strippedSession = stripHeavyPayload(updatedSession);
       setSessions((prevSessions) => {
-        const existing = prevSessions.find((s) => s.id === sessionId);
-        const firstUserMsg = updatedMessages.find((m) => m.role === 'user');
-        const defaultTitle = firstUserMsg
-          ? generateChatTitle(
-              firstUserMsg.content ||
-                firstUserMsg.attachments?.[0]?.name ||
-                'New Chat'
-            )
-          : 'New Chat';
-        const title = overrideTitle || existing?.title || defaultTitle;
-
-        const updatedSession: ChatSession = {
-          id: sessionId,
-          title,
-          createdAt: existing?.createdAt || Date.now(),
-          updatedAt: Date.now(),
-          messages: updatedMessages,
-          modelId: selectedModel,
-          systemPrompt,
-          webSearchEnabled,
-          reasoningEffort,
-          comparisonMode,
-          comparisonModelIds: [selectedModel, comparisonModelB, comparisonModelC].filter(Boolean),
-        };
-
         const filtered = prevSessions.filter((s) => s.id !== sessionId);
-        const nextSessions = [stripHeavyPayload(updatedSession), ...filtered];
+        const nextSessions = [strippedSession, ...filtered];
         nextSessions.sort((a, b) => b.updatedAt - a.updatedAt);
-
-        void saveSession(updatedSession);
-
         return nextSessions;
       });
+
+      await saveSession(updatedSession);
     },
     [
       activeSessionId,
@@ -848,6 +924,56 @@ export default function Home() {
       comparisonModelB,
       comparisonModelC,
     ]
+  );
+
+  const requestPersist = useCallback((sessionId: string) => {
+    persistRequestRef.current = sessionId;
+    setPersistNonce((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    const targetId = persistRequestRef.current;
+    if (!targetId) return;
+    persistRequestRef.current = null;
+    void persistCurrentSession(messages, undefined, targetId);
+  }, [messages, persistNonce, persistCurrentSession]);
+
+  const applyLoadedSession = useCallback(
+    (target: ChatSession) => {
+      setActiveSessionId(target.id);
+      setMessages(target.messages);
+
+      if (target.modelId) {
+        setSelectedOpenRouterModel(target.modelId);
+      }
+      if (target.systemPrompt !== undefined) {
+        setSystemPrompt(target.systemPrompt);
+      }
+      if (target.webSearchEnabled !== undefined) {
+        setWebSearchEnabled(target.webSearchEnabled);
+      }
+      if (target.reasoningEffort !== undefined) {
+        setReasoningEffort(target.reasoningEffort);
+      }
+      if (target.comparisonMode) {
+        setComparisonMode(target.comparisonMode);
+      } else {
+        setComparisonMode('single');
+      }
+      if (target.comparisonModelIds && target.comparisonModelIds.length > 0) {
+        if (target.comparisonModelIds[0]) setSelectedOpenRouterModel(target.comparisonModelIds[0]);
+        if (target.comparisonModelIds[1]) setComparisonModelB(target.comparisonModelIds[1]);
+        if (target.comparisonModelIds[2]) setComparisonModelC(target.comparisonModelIds[2]);
+      }
+
+      setPendingAttachments([]);
+      setEditingMessageIndex(null);
+      form.reset();
+      if (composerTextareaRef.current) {
+        composerTextareaRef.current.style.height = 'auto';
+      }
+    },
+    [form]
   );
 
   const handleSelectSession = async (id: string) => {
@@ -865,41 +991,10 @@ export default function Home() {
     }
 
     const fullTarget = await getSession(id);
-    const target = fullTarget || sessions.find((s) => s.id === id);
+    const target = fullTarget || sessionsRef.current.find((s) => s.id === id);
     if (!target) return;
 
-    setActiveSessionId(target.id);
-    setMessages(target.messages);
-
-    if (target.modelId) {
-      setSelectedOpenRouterModel(target.modelId);
-    }
-    if (target.systemPrompt !== undefined) {
-      setSystemPrompt(target.systemPrompt);
-    }
-    if (target.webSearchEnabled !== undefined) {
-      setWebSearchEnabled(target.webSearchEnabled);
-    }
-    if (target.reasoningEffort !== undefined) {
-      setReasoningEffort(target.reasoningEffort);
-    }
-    if (target.comparisonMode) {
-      setComparisonMode(target.comparisonMode);
-    } else {
-      setComparisonMode('single');
-    }
-    if (target.comparisonModelIds && target.comparisonModelIds.length > 0) {
-      if (target.comparisonModelIds[0]) setSelectedOpenRouterModel(target.comparisonModelIds[0]);
-      if (target.comparisonModelIds[1]) setComparisonModelB(target.comparisonModelIds[1]);
-      if (target.comparisonModelIds[2]) setComparisonModelC(target.comparisonModelIds[2]);
-    }
-
-    setPendingAttachments([]);
-    setEditingMessageIndex(null);
-    form.reset();
-    if (composerTextareaRef.current) {
-      composerTextareaRef.current.style.height = 'auto';
-    }
+    applyLoadedSession(target);
 
     if (isMobile) {
       setIsMobileSidebarOpen(false);
@@ -907,20 +1002,24 @@ export default function Home() {
   };
 
   const handleDeleteSession = async (id: string) => {
+    if (isLoading) {
+      toast({
+        title: 'Generation in progress',
+        description: 'Please stop generation or wait for it to finish before deleting chats.',
+      });
+      return;
+    }
+
     try {
       await deleteSession(id);
-      setSessions((prev) => prev.filter((s) => s.id !== id));
+      const remaining = sessionsRef.current.filter((s) => s.id !== id);
+      setSessions(remaining);
 
       if (activeSessionId === id) {
-        const remaining = sessions.filter((s) => s.id !== id);
         if (remaining.length > 0) {
           const nextSession = remaining[0];
-          setActiveSessionId(nextSession.id);
           const fullNext = await getSession(nextSession.id);
-          setMessages(fullNext?.messages || nextSession.messages);
-          if (nextSession.modelId) {
-            setSelectedOpenRouterModel(nextSession.modelId);
-          }
+          applyLoadedSession(fullNext || nextSession);
         } else {
           handleNewChat();
         }
@@ -939,25 +1038,48 @@ export default function Home() {
     }
   };
 
-  const handleRenameSession = (id: string, newTitle: string) => {
+  const handleRenameSession = async (id: string, newTitle: string) => {
     const trimmed = newTitle.trim();
     if (!trimmed) return;
 
-    setSessions((prev) => {
-      const target = prev.find((s) => s.id === id);
-      if (!target) return prev;
-      const updated = { ...target, title: trimmed, updatedAt: Date.now() };
-      void saveSession(updated);
-      return prev.map((s) => (s.id === id ? updated : s));
-    });
+    try {
+      const fullTarget = await getSession(id);
+      const fallbackTarget = sessionsRef.current.find((s) => s.id === id);
+      const baseSession = fullTarget || fallbackTarget;
+      if (!baseSession) return;
 
-    toast({
-      title: 'Conversation renamed',
-      duration: 2000,
-    });
+      const updated: ChatSession = {
+        ...baseSession,
+        title: trimmed,
+        updatedAt: Date.now(),
+      };
+
+      await saveSession(updated);
+      const stripped = stripHeavyPayload(updated);
+      setSessions((prev) => prev.map((s) => (s.id === id ? stripped : s)));
+
+      toast({
+        title: 'Conversation renamed',
+        duration: 2000,
+      });
+    } catch (err) {
+      console.error('Failed to rename session', err);
+      toast({
+        variant: 'destructive',
+        title: 'Failed to rename conversation',
+      });
+    }
   };
 
   const handleClearAllSessions = async () => {
+    if (isLoading) {
+      toast({
+        title: 'Generation in progress',
+        description: 'Please stop generation or wait for it to finish before clearing history.',
+      });
+      return;
+    }
+
     try {
       await clearAllSessions();
       setSessions([]);
@@ -1102,34 +1224,39 @@ export default function Home() {
       return true;
     });
 
-    const attachments = await Promise.all(
-      acceptedFiles.map(
-        (file) =>
-          new Promise<Attachment>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () =>
-              resolve({
-                id: `${file.name}-${file.lastModified}-${crypto.randomUUID()}`,
-                name: file.name,
-                mediaType: file.type,
-                dataUrl: String(reader.result),
-                kind: SUPPORTED_IMAGE_TYPES.has(file.type) ? 'image' : 'file',
-              });
-            reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-            reader.readAsDataURL(file);
-          })
-      )
-    );
+    try {
+      const attachments = await Promise.all(
+        acceptedFiles.map(
+          (file) =>
+            new Promise<Attachment>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () =>
+                resolve({
+                  id: `${file.name}-${file.lastModified}-${crypto.randomUUID()}`,
+                  name: file.name,
+                  mediaType: file.type,
+                  dataUrl: String(reader.result),
+                  kind: SUPPORTED_IMAGE_TYPES.has(file.type) ? 'image' : 'file',
+                });
+              reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+              reader.readAsDataURL(file);
+            })
+        )
+      );
 
-    setPendingAttachments((current) => [...current, ...attachments]);
+      setPendingAttachments((current) => [...current, ...attachments]);
+    } catch (err) {
+      console.error('Failed to read attachments', err);
+      toast({
+        variant: 'destructive',
+        title: 'Failed to attach file',
+        description: err instanceof Error ? err.message : 'Unable to read selected file.',
+      });
+    }
   };
 
   const handleStopGenerating = () => {
     abortControllerRef.current?.abort();
-    setMessages((latest) => {
-      void persistCurrentSession(latest);
-      return latest;
-    });
   };
 
   const handleSaveOpenRouterSettings = async () => {
@@ -1151,6 +1278,350 @@ export default function Home() {
       description: 'Your key is stored locally in this browser.',
       duration: 2000,
     });
+  };
+
+  const finalizeSingleModeReasoningTime = () => {
+    if (!reasoningStartRef.current) return;
+    const duration = Date.now() - reasoningStartRef.current;
+    reasoningStartRef.current = null;
+    setMessages((prev) => {
+      const updated = [...prev];
+      const last = updated[updated.length - 1];
+      if (last && last.role === 'assistant') {
+        updated[updated.length - 1] = {
+          ...last,
+          reasoningTimeMs: last.reasoningTimeMs ?? duration,
+        };
+      }
+      return updated;
+    });
+  };
+
+  const getActiveComparisonModels = () => {
+    const raw =
+      comparisonMode === 'dual'
+        ? [selectedModel, comparisonModelB]
+        : [selectedModel, comparisonModelB, comparisonModelC];
+    return Array.from(new Set(raw.filter(Boolean)));
+  };
+
+  const runSingleModelGeneration = async ({
+    conversationMessages,
+    modelId,
+    sessionId,
+    errorTitle,
+    errorDescription,
+  }: {
+    conversationMessages: Message[];
+    modelId: string;
+    sessionId: string;
+    errorTitle: string;
+    errorDescription: string;
+  }) => {
+    setIsLoading(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const targetModelMeta = openRouterModels.find((m) => m.id === modelId);
+    const targetOutputsImage =
+      targetModelMeta?.architecture?.output_modalities?.includes('image') ?? false;
+    const lastUserMsg = [...conversationMessages]
+      .reverse()
+      .find((m) => m.role === 'user');
+    const lastMessageHasAttachments = Boolean(lastUserMsg?.attachments?.length);
+
+    try {
+      if (targetOutputsImage && !lastMessageHasAttachments) {
+        const response = await fetch('/api/openrouter/api/v1/images', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-openrouter-api-key': openRouterApiKey.trim(),
+          },
+          body: JSON.stringify({
+            model: modelId,
+            prompt: lastUserMsg?.content || '',
+          }),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error('The image generation request failed.');
+        }
+
+        const data = await response.json();
+        const images = Array.isArray(data.data)
+          ? data.data
+              .filter((item: { b64_json?: string }) => Boolean(item?.b64_json))
+              .map((item: { b64_json: string; media_type?: string }) => ({
+                url: `data:${item.media_type || 'image/png'};base64,${item.b64_json}`,
+                mediaType: item.media_type || 'image/png',
+              }))
+          : [];
+
+        if (images.length === 0) {
+          throw new Error('The image generation response did not contain any images.');
+        }
+
+        const imageAssistantMsg: Message = {
+          role: 'assistant',
+          content: `Generated ${images.length} image${images.length > 1 ? 's' : ''}.`,
+          images,
+          modelId,
+        };
+        setMessages([...conversationMessages, imageAssistantMsg]);
+        requestPersist(sessionId);
+      } else {
+        const requestPricing = targetModelMeta?.pricing;
+        const targetEffortOptions = getModelReasoningEffortOptions(targetModelMeta);
+        const targetModelDefault = getModelDefaultReasoningEffort(
+          targetModelMeta,
+          targetEffortOptions
+        );
+        const targetReasoningEffort =
+          effectiveReasoningEffort &&
+          targetEffortOptions.includes(effectiveReasoningEffort)
+            ? effectiveReasoningEffort
+            : targetModelDefault;
+
+        setMessages([
+          ...conversationMessages,
+          { role: 'assistant', content: '', modelId },
+        ]);
+
+        await streamChatCompletion({
+          apiKey: openRouterApiKey,
+          modelId,
+          messages: conversationMessages.map(toOpenRouterMessage),
+          systemPrompt,
+          webSearchEnabled,
+          reasoningEffort:
+            targetReasoningEffort && targetEffortOptions.length > 0
+              ? targetReasoningEffort
+              : undefined,
+          signal: controller.signal,
+          onTextChunk: appendAssistantText,
+          onReasoningChunk: appendAssistantReasoning,
+          onUsage: (usage) => updateAssistantUsage(usage, requestPricing),
+        });
+
+        finalizeSingleModeReasoningTime();
+        requestPersist(sessionId);
+      }
+    } catch (error: unknown) {
+      if (isAbortError(error)) {
+        finalizeSingleModeReasoningTime();
+        setMessages((prev) => {
+          const last = prev[prev.length - 1];
+          if (
+            last &&
+            last.role === 'assistant' &&
+            !last.content &&
+            !last.reasoning &&
+            !last.images?.length
+          ) {
+            return prev.slice(0, -1);
+          }
+          return prev;
+        });
+        requestPersist(sessionId);
+      } else {
+        setMessages((prev) =>
+          prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev
+        );
+        requestPersist(sessionId);
+        toast({
+          variant: 'destructive',
+          title: errorTitle,
+          description: errorDescription,
+        });
+      }
+    } finally {
+      setIsLoading(false);
+      abortControllerRef.current = null;
+      reasoningStartRef.current = null;
+      void loadKeyInfo(openRouterApiKey);
+    }
+  };
+
+  const runComparisonGeneration = async ({
+    conversationMessages,
+    activeModels,
+    sessionId,
+  }: {
+    conversationMessages: Message[];
+    activeModels: string[];
+    sessionId: string;
+  }) => {
+    setIsLoading(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const initialComparisonResponses: ComparisonResponse[] = activeModels.map((mId) => ({
+        modelId: mId,
+        content: '',
+        reasoning: '',
+        isStreaming: true,
+      }));
+
+      const comparisonAssistantMsg: Message = {
+        role: 'assistant',
+        content: '',
+        comparisonResponses: initialComparisonResponses,
+      };
+
+      setMessages([...conversationMessages, comparisonAssistantMsg]);
+
+      await Promise.allSettled(
+        activeModels.map(async (mId, modelIndex) => {
+          let reasoningStartTime: number | null = null;
+          const modelMeta = openRouterModels.find((m) => m.id === mId);
+          const pricing = modelMeta?.pricing;
+          const modelOpts = modelMeta ? getModelReasoningEffortOptions(modelMeta) : [];
+          const modelEffort = modelMeta
+            ? getModelDefaultReasoningEffort(modelMeta, modelOpts)
+            : undefined;
+
+          const supportsImages =
+            modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
+          const supportsFiles =
+            modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
+
+          const modelHistory = conversationMessages.map((msg) =>
+            toComparisonHistoryMessage(msg, mId, supportsImages, supportsFiles)
+          );
+
+          try {
+            await streamChatCompletion({
+              apiKey: openRouterApiKey,
+              modelId: mId,
+              messages: modelHistory,
+              systemPrompt,
+              webSearchEnabled,
+              reasoningEffort: modelEffort,
+              signal: controller.signal,
+              onTextChunk(chunk) {
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (!last || !last.comparisonResponses) return prev;
+                  const nextComp = [...last.comparisonResponses];
+                  if (nextComp[modelIndex]) {
+                    nextComp[modelIndex] = {
+                      ...nextComp[modelIndex],
+                      content: nextComp[modelIndex].content + chunk,
+                      isStreaming: true,
+                    };
+                  }
+                  updated[updated.length - 1] = {
+                    ...last,
+                    comparisonResponses: nextComp,
+                  };
+                  return updated;
+                });
+              },
+              onReasoningChunk(chunk) {
+                if (!reasoningStartTime) reasoningStartTime = Date.now();
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (!last || !last.comparisonResponses) return prev;
+                  const nextComp = [...last.comparisonResponses];
+                  if (nextComp[modelIndex]) {
+                    nextComp[modelIndex] = {
+                      ...nextComp[modelIndex],
+                      reasoning: (nextComp[modelIndex].reasoning || '') + chunk,
+                      isStreaming: true,
+                    };
+                  }
+                  updated[updated.length - 1] = {
+                    ...last,
+                    comparisonResponses: nextComp,
+                  };
+                  return updated;
+                });
+              },
+              onUsage(usage) {
+                const messageUsage = getMessageUsage(usage, pricing);
+                if (!messageUsage) return;
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  if (!last || !last.comparisonResponses) return prev;
+                  const nextComp = [...last.comparisonResponses];
+                  if (nextComp[modelIndex]) {
+                    nextComp[modelIndex] = {
+                      ...nextComp[modelIndex],
+                      usage: messageUsage,
+                    };
+                  }
+                  updated[updated.length - 1] = {
+                    ...last,
+                    comparisonResponses: nextComp,
+                  };
+                  return updated;
+                });
+              },
+            });
+
+            const finalDuration = reasoningStartTime
+              ? Date.now() - reasoningStartTime
+              : undefined;
+            setMessages((prev) => {
+              const updated = [...prev];
+              const last = updated[updated.length - 1];
+              if (!last || !last.comparisonResponses) return prev;
+              const nextComp = [...last.comparisonResponses];
+              if (nextComp[modelIndex]) {
+                nextComp[modelIndex] = {
+                  ...nextComp[modelIndex],
+                  isStreaming: false,
+                  reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
+                };
+              }
+              updated[updated.length - 1] = {
+                ...last,
+                comparisonResponses: nextComp,
+              };
+              return updated;
+            });
+          } catch (err: unknown) {
+            const aborted = isAbortError(err);
+            const finalDuration = reasoningStartTime
+              ? Date.now() - reasoningStartTime
+              : undefined;
+            const errMsg = err instanceof Error ? err.message : 'Generation failed';
+            setMessages((prev) => {
+              const updated = [...prev];
+              const last = updated[updated.length - 1];
+              if (!last || !last.comparisonResponses) return prev;
+              const nextComp = [...last.comparisonResponses];
+              if (nextComp[modelIndex]) {
+                nextComp[modelIndex] = {
+                  ...nextComp[modelIndex],
+                  isStreaming: false,
+                  reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
+                  ...(aborted ? {} : { error: errMsg }),
+                };
+              }
+              updated[updated.length - 1] = {
+                ...last,
+                comparisonResponses: nextComp,
+              };
+              return updated;
+            });
+          }
+        })
+      );
+
+      requestPersist(sessionId);
+    } finally {
+      setIsLoading(false);
+      abortControllerRef.current = null;
+      reasoningStartRef.current = null;
+      void loadKeyInfo(openRouterApiKey);
+    }
   };
 
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
@@ -1184,8 +1655,6 @@ export default function Home() {
       return;
     }
 
-    const hasAttachments = pendingAttachments.length > 0;
-
     const newMessages: Message[] = [
       ...messages,
       { role: 'user', content: userInput, attachments: pendingAttachments },
@@ -1198,322 +1667,51 @@ export default function Home() {
     if (composerTextareaRef.current) {
       composerTextareaRef.current.style.height = 'auto';
     }
-    setIsLoading(true);
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      if (comparisonMode !== 'single') {
-        const activeModels = (
-          comparisonMode === 'dual'
-            ? [selectedModel, comparisonModelB]
-            : [selectedModel, comparisonModelB, comparisonModelC]
-        ).filter(Boolean);
-
-        if (activeModels.length > 1) {
-          const initialComparisonResponses: ComparisonResponse[] = activeModels.map((mId) => ({
-            modelId: mId,
-            content: '',
-            reasoning: '',
-            isStreaming: true,
-          }));
-
-          const comparisonAssistantMsg: Message = {
-            role: 'assistant',
-            content: '',
-            comparisonResponses: initialComparisonResponses,
-          };
-
-          const finalMessages = [...newMessages, comparisonAssistantMsg];
-          setMessages(finalMessages);
-
-          await Promise.allSettled(
-            activeModels.map(async (mId, modelIndex) => {
-              let reasoningStartTime: number | null = null;
-              const modelMeta = openRouterModels.find((m) => m.id === mId);
-              const pricing = modelMeta?.pricing;
-              const modelOpts = modelMeta ? getModelReasoningEffortOptions(modelMeta) : [];
-              const modelEffort = modelMeta ? getModelDefaultReasoningEffort(modelMeta, modelOpts) : undefined;
-
-              const supportsImages = modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
-              const supportsFiles = modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
-
-              // Construct per-model sanitized history
-              const modelHistory = newMessages.map((msg) => {
-                if (msg.role === 'user') {
-                  if (!supportsImages && !supportsFiles && msg.attachments?.length) {
-                    return { role: msg.role, content: msg.content };
-                  }
-                  return toOpenRouterMessage(msg);
-                }
-                if (msg.comparisonResponses) {
-                  const matching = msg.comparisonResponses.find((cr) => cr.modelId === mId);
-                  return {
-                    role: 'assistant' as const,
-                    content: matching?.content || msg.content,
-                  };
-                }
-                return { role: 'assistant' as const, content: msg.content };
-              });
-
-              try {
-                await streamChatCompletion({
-                  apiKey: openRouterApiKey,
-                  modelId: mId,
-                  messages: modelHistory,
-                  systemPrompt,
-                  webSearchEnabled,
-                  reasoningEffort: modelEffort,
-                  signal: controller.signal,
-                  onTextChunk(chunk) {
-                    setMessages((prev) => {
-                      const updated = [...prev];
-                      const last = updated[updated.length - 1];
-                      if (!last || !last.comparisonResponses) return prev;
-                      const nextComp = [...last.comparisonResponses];
-                      if (nextComp[modelIndex]) {
-                        nextComp[modelIndex] = {
-                          ...nextComp[modelIndex],
-                          content: nextComp[modelIndex].content + chunk,
-                          isStreaming: true,
-                        };
-                      }
-                      updated[updated.length - 1] = {
-                        ...last,
-                        comparisonResponses: nextComp,
-                      };
-                      return updated;
-                    });
-                  },
-                  onReasoningChunk(chunk) {
-                    if (!reasoningStartTime) reasoningStartTime = Date.now();
-                    setMessages((prev) => {
-                      const updated = [...prev];
-                      const last = updated[updated.length - 1];
-                      if (!last || !last.comparisonResponses) return prev;
-                      const nextComp = [...last.comparisonResponses];
-                      if (nextComp[modelIndex]) {
-                        nextComp[modelIndex] = {
-                          ...nextComp[modelIndex],
-                          reasoning: (nextComp[modelIndex].reasoning || '') + chunk,
-                          isStreaming: true,
-                        };
-                      }
-                      updated[updated.length - 1] = {
-                        ...last,
-                        comparisonResponses: nextComp,
-                      };
-                      return updated;
-                    });
-                  },
-                  onUsage(usage) {
-                    const messageUsage = getMessageUsage(usage, pricing);
-                    if (!messageUsage) return;
-                    setMessages((prev) => {
-                      const updated = [...prev];
-                      const last = updated[updated.length - 1];
-                      if (!last || !last.comparisonResponses) return prev;
-                      const nextComp = [...last.comparisonResponses];
-                      if (nextComp[modelIndex]) {
-                        nextComp[modelIndex] = {
-                          ...nextComp[modelIndex],
-                          usage: messageUsage,
-                        };
-                      }
-                      updated[updated.length - 1] = {
-                        ...last,
-                        comparisonResponses: nextComp,
-                      };
-                      return updated;
-                    });
-                  },
-                });
-
-                const finalDuration = reasoningStartTime ? Date.now() - reasoningStartTime : undefined;
-                setMessages((prev) => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (!last || !last.comparisonResponses) return prev;
-                  const nextComp = [...last.comparisonResponses];
-                  if (nextComp[modelIndex]) {
-                    nextComp[modelIndex] = {
-                      ...nextComp[modelIndex],
-                      isStreaming: false,
-                      reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
-                    };
-                  }
-                  updated[updated.length - 1] = {
-                    ...last,
-                    comparisonResponses: nextComp,
-                  };
-                  return updated;
-                });
-              } catch (err: unknown) {
-                if (err instanceof DOMException && err.name === 'AbortError') return;
-                const errMsg = err instanceof Error ? err.message : 'Generation failed';
-                setMessages((prev) => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (!last || !last.comparisonResponses) return prev;
-                  const nextComp = [...last.comparisonResponses];
-                  if (nextComp[modelIndex]) {
-                    nextComp[modelIndex] = {
-                      ...nextComp[modelIndex],
-                      isStreaming: false,
-                      error: errMsg,
-                    };
-                  }
-                  updated[updated.length - 1] = {
-                    ...last,
-                    comparisonResponses: nextComp,
-                  };
-                  return updated;
-                });
-              }
-            })
-          );
-
-          setMessages((latest) => {
-            void persistCurrentSession(latest);
-            return latest;
-          });
-          return;
-        }
-      }
-
-      if (selectedModelOutputsImage && !hasAttachments) {
-        const response = await fetch('/api/openrouter/api/v1/images', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-openrouter-api-key': openRouterApiKey.trim(),
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            prompt: userInput,
-          }),
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          throw new Error('The image generation request failed.');
-        }
-
-        const data = await response.json();
-        const images = Array.isArray(data.data)
-          ? data.data
-              .filter((item: { b64_json?: string }) => Boolean(item?.b64_json))
-              .map(
-                (item: { b64_json: string; media_type?: string }) => ({
-                  url: `data:${item.media_type || 'image/png'};base64,${item.b64_json}`,
-                  mediaType: item.media_type || 'image/png',
-                })
-              )
-          : [];
-
-        if (images.length === 0) {
-          throw new Error('The image generation response did not contain any images.');
-        }
-
-        const imageAssistantMsg: Message = {
-          role: 'assistant',
-          content: `Generated ${images.length} image${images.length > 1 ? 's' : ''}.`,
-          images,
-          modelId: selectedModel,
-        };
-        const finalImageMessages: Message[] = [...newMessages, imageAssistantMsg];
-        setMessages(finalImageMessages);
-        void persistCurrentSession(finalImageMessages);
-      } else {
-        const requestPricing = selectedModelMetadata?.pricing;
-        setMessages((prev) => [
-          ...prev,
-          { role: 'assistant', content: '', modelId: selectedModel },
-        ]);
-
-        await streamChatCompletion({
-          apiKey: openRouterApiKey,
-          modelId: selectedModel,
-          messages: newMessages.map(toOpenRouterMessage),
-          systemPrompt,
-          webSearchEnabled,
-          reasoningEffort:
-            effectiveReasoningEffort &&
-            selectedModelSupportsReasoningEffort &&
-            selectedReasoningEffortIsAvailable
-              ? effectiveReasoningEffort
-              : undefined,
-          signal: controller.signal,
-          onTextChunk: appendAssistantText,
-          onReasoningChunk: appendAssistantReasoning,
-          onUsage: (usage) => updateAssistantUsage(usage, requestPricing),
-        });
-
-        if (reasoningStartRef.current) {
-          const duration = Date.now() - reasoningStartRef.current;
-          reasoningStartRef.current = null;
-          setMessages((prev) => {
-            const updated = [...prev];
-            const last = updated[updated.length - 1];
-            if (last && last.role === 'assistant') {
-              updated[updated.length - 1] = {
-                ...last,
-                reasoningTimeMs: last.reasoningTimeMs ?? duration,
-              };
-            }
-            return updated;
-          });
-        }
-
-        setMessages((latest) => {
-          void persistCurrentSession(latest);
-          return latest;
-        });
-      }
-    } catch (error: unknown) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        console.log('Generation stopped by user.');
-      } else {
-        setMessages((prev) => {
-          const next =
-            prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev;
-          void persistCurrentSession(next);
-          return next;
-        });
-        toast({
-          variant: 'destructive',
-          title: 'An error occurred.',
-          description: 'Failed to get a response from OpenRouter. Check your API key and model.',
-        });
-      }
-    } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
-      if (reasoningStartRef.current) {
-        reasoningStartRef.current = null;
-      }
-      void loadKeyInfo(openRouterApiKey);
+    const activeModels = getActiveComparisonModels();
+    if (comparisonMode !== 'single' && activeModels.length > 1) {
+      await runComparisonGeneration({
+        conversationMessages: newMessages,
+        activeModels,
+        sessionId: activeSessionId,
+      });
+      return;
     }
+
+    await runSingleModelGeneration({
+      conversationMessages: newMessages,
+      modelId: selectedModel,
+      sessionId: activeSessionId,
+      errorTitle: 'An error occurred.',
+      errorDescription:
+        'Failed to get a response from OpenRouter. Check your API key and model.',
+    });
   };
 
   const handlePickWinner = (messageIndex: number, winnerModelId: string) => {
+    let wasSelected = true;
     setMessages((prev) => {
       const updated = [...prev];
       const target = updated[messageIndex];
       if (target) {
+        const nextWinner =
+          target.winnerModelId === winnerModelId ? undefined : winnerModelId;
+        wasSelected = Boolean(nextWinner);
         updated[messageIndex] = {
           ...target,
-          winnerModelId: target.winnerModelId === winnerModelId ? undefined : winnerModelId,
+          winnerModelId: nextWinner,
         };
-        void persistCurrentSession(updated);
       }
       return updated;
     });
+    requestPersist(activeSessionId);
+
     const modelName = openRouterModels.find((m) => m.id === winnerModelId)?.name || winnerModelId;
     toast({
-      title: 'Winner Selected',
-      description: `Selected ${modelName} as the preferred response.`,
+      title: wasSelected ? 'Winner Selected' : 'Winner Cleared',
+      description: wasSelected
+        ? `Selected ${modelName} as the preferred response.`
+        : `Cleared ${modelName} as the preferred response.`,
       duration: 2000,
     });
   };
@@ -1525,6 +1723,8 @@ export default function Home() {
 
     const modelIndex = targetMsg.comparisonResponses.findIndex((cr) => cr.modelId === modelId);
     if (modelIndex === -1) return;
+
+    const sessionId = activeSessionId;
 
     setMessages((prev) => {
       const updated = [...prev];
@@ -1546,19 +1746,19 @@ export default function Home() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const historyUpTo = messages.slice(0, messageIndex).map((msg) => {
-      if (msg.role === 'user') return toOpenRouterMessage(msg);
-      if (msg.comparisonResponses) {
-        const match = msg.comparisonResponses.find((cr) => cr.modelId === modelId);
-        return { role: 'assistant' as const, content: match?.content || msg.content };
-      }
-      return { role: 'assistant' as const, content: msg.content };
-    });
-
     const modelMeta = openRouterModels.find((m) => m.id === modelId);
     const pricing = modelMeta?.pricing;
     const modelOpts = modelMeta ? getModelReasoningEffortOptions(modelMeta) : [];
     const modelEffort = modelMeta ? getModelDefaultReasoningEffort(modelMeta, modelOpts) : undefined;
+    const supportsImages =
+      modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
+    const supportsFiles =
+      modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
+
+    const historyUpTo = messages
+      .slice(0, messageIndex)
+      .map((msg) => toComparisonHistoryMessage(msg, modelId, supportsImages, supportsFiles));
+
     let reasoningStartTime: number | null = null;
 
     try {
@@ -1636,11 +1836,12 @@ export default function Home() {
           };
         }
         updated[messageIndex] = { ...target, comparisonResponses: nextComp };
-        void persistCurrentSession(updated);
         return updated;
       });
+      requestPersist(sessionId);
     } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const aborted = isAbortError(err);
+      const finalDuration = reasoningStartTime ? Date.now() - reasoningStartTime : undefined;
       const errMsg = err instanceof Error ? err.message : 'Retry failed';
       setMessages((prev) => {
         const updated = [...prev];
@@ -1648,12 +1849,17 @@ export default function Home() {
         if (!target || !target.comparisonResponses) return prev;
         const nextComp = [...target.comparisonResponses];
         if (nextComp[modelIndex]) {
-          nextComp[modelIndex] = { ...nextComp[modelIndex], isStreaming: false, error: errMsg };
+          nextComp[modelIndex] = {
+            ...nextComp[modelIndex],
+            isStreaming: false,
+            reasoningTimeMs: nextComp[modelIndex].reasoningTimeMs ?? finalDuration,
+            ...(aborted ? {} : { error: errMsg }),
+          };
         }
         updated[messageIndex] = { ...target, comparisonResponses: nextComp };
-        void persistCurrentSession(updated);
         return updated;
       });
+      requestPersist(sessionId);
     } finally {
       setIsLoading(false);
       abortControllerRef.current = null;
@@ -1690,89 +1896,17 @@ export default function Home() {
     }
 
     const retryMessages = messages.slice(0, retryTargetIndex);
-    const retryModelMetadata = openRouterModels.find((model) => model.id === modelId);
-    const retryEffortOptions = getModelReasoningEffortOptions(retryModelMetadata);
-    const retryModelDefault = getModelDefaultReasoningEffort(
-      retryModelMetadata,
-      retryEffortOptions
-    );
-    const retryModelSupportsReasoningEffort = retryEffortOptions.length > 0;
-    const retryReasoningEffort =
-      effectiveReasoningEffort && retryEffortOptions.includes(effectiveReasoningEffort)
-        ? effectiveReasoningEffort
-        : retryModelDefault;
-
+    setMessages(retryMessages);
     setIsRetryModelPickerOpen(false);
     setRetryTargetIndex(null);
-    setIsLoading(true);
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: '', modelId },
-      ]);
-
-      await streamChatCompletion({
-        apiKey: openRouterApiKey,
-        modelId,
-        messages: retryMessages.map(toOpenRouterMessage),
-        systemPrompt,
-        webSearchEnabled,
-        reasoningEffort:
-          retryReasoningEffort && retryModelSupportsReasoningEffort
-            ? retryReasoningEffort
-            : undefined,
-        signal: controller.signal,
-        onTextChunk: appendAssistantText,
-        onReasoningChunk: appendAssistantReasoning,
-        onUsage: (usage) => updateAssistantUsage(usage, retryModelMetadata?.pricing),
-      });
-
-      if (reasoningStartRef.current) {
-        const duration = Date.now() - reasoningStartRef.current;
-        reasoningStartRef.current = null;
-        setMessages((prev) => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.role === 'assistant') {
-            updated[updated.length - 1] = {
-              ...last,
-              reasoningTimeMs: last.reasoningTimeMs ?? duration,
-            };
-          }
-          return updated;
-        });
-      }
-
-      setMessages((latest) => {
-        void persistCurrentSession(latest);
-        return latest;
-      });
-    } catch (error: unknown) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setMessages((prev) => {
-          const next =
-            prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev;
-          void persistCurrentSession(next);
-          return next;
-        });
-        toast({
-          variant: 'destructive',
-          title: 'Retry failed.',
-          description: 'Unable to get a response from the selected model.',
-        });
-      }
-    } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
-      if (reasoningStartRef.current) {
-        reasoningStartRef.current = null;
-      }
-      void loadKeyInfo(openRouterApiKey);
-    }
+    await runSingleModelGeneration({
+      conversationMessages: retryMessages,
+      modelId,
+      sessionId: activeSessionId,
+      errorTitle: 'Retry failed.',
+      errorDescription: 'Unable to get a response from the selected model.',
+    });
   };
 
   const handleRegenerate = async (messageIndex: number) => {
@@ -1784,91 +1918,16 @@ export default function Home() {
     const modelId = targetMessage.modelId || selectedModel;
     if (!modelId) return;
 
-    const conversationUpToTarget = messages.slice(0, messageIndex);
-    const baseMessages = conversationUpToTarget;
+    const baseMessages = messages.slice(0, messageIndex);
     setMessages(baseMessages);
-    setIsLoading(true);
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    const regenerateModelMetadata = openRouterModels.find((m) => m.id === modelId);
-    const regenerateEffortOptions = getModelReasoningEffortOptions(regenerateModelMetadata);
-    const regenerateModelDefault = getModelDefaultReasoningEffort(
-      regenerateModelMetadata,
-      regenerateEffortOptions
-    );
-    const regenerateSupportsReasoningEffort = regenerateEffortOptions.length > 0;
-    const regenerateReasoningEffort =
-      effectiveReasoningEffort &&
-      regenerateEffortOptions.includes(effectiveReasoningEffort)
-        ? effectiveReasoningEffort
-        : regenerateModelDefault;
-
-    try {
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: '', modelId },
-      ]);
-
-      await streamChatCompletion({
-        apiKey: openRouterApiKey,
-        modelId,
-        messages: baseMessages.map(toOpenRouterMessage),
-        systemPrompt,
-        webSearchEnabled,
-        reasoningEffort:
-          regenerateReasoningEffort && regenerateSupportsReasoningEffort
-            ? regenerateReasoningEffort
-            : undefined,
-        signal: controller.signal,
-        onTextChunk: appendAssistantText,
-        onReasoningChunk: appendAssistantReasoning,
-        onUsage: (usage) => updateAssistantUsage(usage, regenerateModelMetadata?.pricing),
-      });
-
-      if (reasoningStartRef.current) {
-        const duration = Date.now() - reasoningStartRef.current;
-        reasoningStartRef.current = null;
-        setMessages((prev) => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.role === 'assistant') {
-            updated[updated.length - 1] = {
-              ...last,
-              reasoningTimeMs: last.reasoningTimeMs ?? duration,
-            };
-          }
-          return updated;
-        });
-      }
-
-      setMessages((latest) => {
-        void persistCurrentSession(latest);
-        return latest;
-      });
-    } catch (error: unknown) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setMessages((prev) => {
-          const next =
-            prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev;
-          void persistCurrentSession(next);
-          return next;
-        });
-        toast({
-          variant: 'destructive',
-          title: 'Regeneration failed.',
-          description: 'Unable to regenerate the response.',
-        });
-      }
-    } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
-      if (reasoningStartRef.current) {
-        reasoningStartRef.current = null;
-      }
-      void loadKeyInfo(openRouterApiKey);
-    }
+    await runSingleModelGeneration({
+      conversationMessages: baseMessages,
+      modelId,
+      sessionId: activeSessionId,
+      errorTitle: 'Regeneration failed.',
+      errorDescription: 'Unable to regenerate the response.',
+    });
   };
 
   const handleCopy = (text: string) => {
@@ -1923,78 +1982,24 @@ export default function Home() {
     void persistCurrentSession(newMessages);
     setEditingMessageIndex(null);
     setEditingMessageContent('');
-    setIsLoading(true);
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      const requestPricing = selectedModelMetadata?.pricing;
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: '', modelId: selectedModel },
-      ]);
-
-      await streamChatCompletion({
-        apiKey: openRouterApiKey,
-        modelId: selectedModel,
-        messages: newMessages.map(toOpenRouterMessage),
-        systemPrompt,
-        webSearchEnabled,
-        reasoningEffort:
-          effectiveReasoningEffort &&
-          selectedModelSupportsReasoningEffort &&
-          selectedReasoningEffortIsAvailable
-            ? effectiveReasoningEffort
-            : undefined,
-        signal: controller.signal,
-        onTextChunk: appendAssistantText,
-        onReasoningChunk: appendAssistantReasoning,
-        onUsage: (usage) => updateAssistantUsage(usage, requestPricing),
+    const activeModels = getActiveComparisonModels();
+    if (comparisonMode !== 'single' && activeModels.length > 1) {
+      await runComparisonGeneration({
+        conversationMessages: newMessages,
+        activeModels,
+        sessionId: activeSessionId,
       });
-
-      if (reasoningStartRef.current) {
-        const duration = Date.now() - reasoningStartRef.current;
-        reasoningStartRef.current = null;
-        setMessages((prev) => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.role === 'assistant') {
-            updated[updated.length - 1] = {
-              ...last,
-              reasoningTimeMs: last.reasoningTimeMs ?? duration,
-            };
-          }
-          return updated;
-        });
-      }
-
-      setMessages((latest) => {
-        void persistCurrentSession(latest);
-        return latest;
-      });
-    } catch (error: unknown) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setMessages((prev) => {
-          const next =
-            prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev;
-          void persistCurrentSession(next);
-          return next;
-        });
-        toast({
-          variant: 'destructive',
-          title: 'An error occurred.',
-          description: 'Failed to get a response after editing.',
-        });
-      }
-    } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
-      if (reasoningStartRef.current) {
-        reasoningStartRef.current = null;
-      }
-      void loadKeyInfo(openRouterApiKey);
+      return;
     }
+
+    await runSingleModelGeneration({
+      conversationMessages: newMessages,
+      modelId: selectedModel,
+      sessionId: activeSessionId,
+      errorTitle: 'An error occurred.',
+      errorDescription: 'Failed to get a response after editing.',
+    });
   };
 
   const handleErrorRetry = async () => {
@@ -2011,79 +2016,84 @@ export default function Home() {
       return;
     }
 
-    setIsLoading(true);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      const requestPricing = selectedModelMetadata?.pricing;
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: '', modelId: selectedModel },
-      ]);
-
-      await streamChatCompletion({
-        apiKey: openRouterApiKey,
-        modelId: selectedModel,
-        messages: messages.map(toOpenRouterMessage),
-        systemPrompt,
-        webSearchEnabled,
-        reasoningEffort:
-          effectiveReasoningEffort &&
-          selectedModelSupportsReasoningEffort &&
-          selectedReasoningEffortIsAvailable
-            ? effectiveReasoningEffort
-            : undefined,
-        signal: controller.signal,
-        onTextChunk: appendAssistantText,
-        onReasoningChunk: appendAssistantReasoning,
-        onUsage: (usage) => updateAssistantUsage(usage, requestPricing),
+    const activeModels = getActiveComparisonModels();
+    if (comparisonMode !== 'single' && activeModels.length > 1) {
+      await runComparisonGeneration({
+        conversationMessages: messages,
+        activeModels,
+        sessionId: activeSessionId,
       });
-
-      if (reasoningStartRef.current) {
-        const duration = Date.now() - reasoningStartRef.current;
-        reasoningStartRef.current = null;
-        setMessages((prev) => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last && last.role === 'assistant') {
-            updated[updated.length - 1] = {
-              ...last,
-              reasoningTimeMs: last.reasoningTimeMs ?? duration,
-            };
-          }
-          return updated;
-        });
-      }
-
-      setMessages((latest) => {
-        void persistCurrentSession(latest);
-        return latest;
-      });
-    } catch (error: unknown) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setMessages((prev) => {
-          const next =
-            prev[prev.length - 1]?.role === 'assistant' ? prev.slice(0, -1) : prev;
-          void persistCurrentSession(next);
-          return next;
-        });
-        toast({
-          variant: 'destructive',
-          title: 'Retry failed.',
-          description: 'Failed to get a response from OpenRouter.',
-        });
-      }
-    } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
-      if (reasoningStartRef.current) {
-        reasoningStartRef.current = null;
-      }
-      void loadKeyInfo(openRouterApiKey);
+      return;
     }
+
+    await runSingleModelGeneration({
+      conversationMessages: messages,
+      modelId: selectedModel,
+      sessionId: activeSessionId,
+      errorTitle: 'Retry failed.',
+      errorDescription: 'Failed to get a response from OpenRouter.',
+    });
   };
+
+  const messageHandlersRef = useRef({
+    handleEditMessage,
+    handleSaveEdit,
+    handleCancelEdit,
+    handleCopy,
+    handleRegenerate,
+    handleOpenRetryPicker,
+    handlePickWinner,
+    handleRetryComparisonModel,
+  });
+  messageHandlersRef.current = {
+    handleEditMessage,
+    handleSaveEdit,
+    handleCancelEdit,
+    handleCopy,
+    handleRegenerate,
+    handleOpenRetryPicker,
+    handlePickWinner,
+    handleRetryComparisonModel,
+  };
+
+  const stableOnEditMessage = useCallback(
+    (index: number) => messageHandlersRef.current.handleEditMessage(index),
+    []
+  );
+  const stableOnSaveEdit = useCallback(
+    () => void messageHandlersRef.current.handleSaveEdit(),
+    []
+  );
+  const stableOnCancelEdit = useCallback(
+    () => messageHandlersRef.current.handleCancelEdit(),
+    []
+  );
+  const stableOnEditingContentChange = useCallback(
+    (val: string) => setEditingMessageContent(val),
+    []
+  );
+  const stableOnCopy = useCallback(
+    (text: string) => messageHandlersRef.current.handleCopy(text),
+    []
+  );
+  const stableOnRegenerate = useCallback(
+    (idx: number) => void messageHandlersRef.current.handleRegenerate(idx),
+    []
+  );
+  const stableOnOpenRetryPicker = useCallback(
+    (idx: number) => messageHandlersRef.current.handleOpenRetryPicker(idx),
+    []
+  );
+  const stableOnPickWinner = useCallback(
+    (messageIndex: number, modelId: string) =>
+      messageHandlersRef.current.handlePickWinner(messageIndex, modelId),
+    []
+  );
+  const stableOnRetryModel = useCallback(
+    (messageIndex: number, modelId: string) =>
+      void messageHandlersRef.current.handleRetryComparisonModel(messageIndex, modelId),
+    []
+  );
 
   const handleExportConversation = () => {
     if (messages.length === 0) {
@@ -2267,8 +2277,12 @@ export default function Home() {
               type="button"
               onClick={() => {
                 setComparisonMode('dual');
-                if (!comparisonModelB && openRouterModels.length > 1) {
-                  setComparisonModelB(openRouterModels[1].id);
+                if (
+                  (!comparisonModelB || comparisonModelB === selectedModel) &&
+                  openRouterModels.length > 1
+                ) {
+                  const fallbackB = openRouterModels.find((m) => m.id !== selectedModel);
+                  if (fallbackB) setComparisonModelB(fallbackB.id);
                 }
               }}
               className={cn(
@@ -2286,11 +2300,21 @@ export default function Home() {
               type="button"
               onClick={() => {
                 setComparisonMode('triple');
-                if (!comparisonModelB && openRouterModels.length > 1) {
-                  setComparisonModelB(openRouterModels[1].id);
+                let nextB = comparisonModelB;
+                if ((!nextB || nextB === selectedModel) && openRouterModels.length > 1) {
+                  nextB = openRouterModels.find((m) => m.id !== selectedModel)?.id || '';
+                  if (nextB) setComparisonModelB(nextB);
                 }
-                if (!comparisonModelC && openRouterModels.length > 2) {
-                  setComparisonModelC(openRouterModels[2].id);
+                if (
+                  (!comparisonModelC ||
+                    comparisonModelC === selectedModel ||
+                    comparisonModelC === nextB) &&
+                  openRouterModels.length > 2
+                ) {
+                  const fallbackC = openRouterModels.find(
+                    (m) => m.id !== selectedModel && m.id !== nextB
+                  );
+                  if (fallbackC) setComparisonModelC(fallbackC.id);
                 }
               }}
               className={cn(
@@ -2488,6 +2512,29 @@ export default function Home() {
                         key={model.id}
                         type="button"
                         onClick={() => {
+                          if (comparisonMode !== 'single') {
+                            const otherSlotModels =
+                              activeModelPickerSlot === 1
+                                ? [
+                                    selectedOpenRouterModel,
+                                    comparisonMode === 'triple' ? comparisonModelC : '',
+                                  ]
+                                : activeModelPickerSlot === 2
+                                  ? [selectedOpenRouterModel, comparisonModelB]
+                                  : [
+                                      comparisonModelB,
+                                      comparisonMode === 'triple' ? comparisonModelC : '',
+                                    ];
+                            if (otherSlotModels.filter(Boolean).includes(model.id)) {
+                              toast({
+                                title: 'Model already selected',
+                                description:
+                                  'Choose a different model for each Arena comparison slot.',
+                                duration: 2500,
+                              });
+                              return;
+                            }
+                          }
                           if (activeModelPickerSlot === 1) {
                             setComparisonModelB(model.id);
                           } else if (activeModelPickerSlot === 2) {
@@ -2756,9 +2803,10 @@ export default function Home() {
                     message={message}
                     index={index}
                     models={openRouterModels}
-                    onPickWinner={handlePickWinner}
-                    onRetryModel={handleRetryComparisonModel}
-                    onCopy={handleCopy}
+                    isLoading={isLoading}
+                    onPickWinner={stableOnPickWinner}
+                    onRetryModel={stableOnRetryModel}
+                    onCopy={stableOnCopy}
                   />
                 );
               }
@@ -2773,13 +2821,13 @@ export default function Home() {
                   isLoading={isLoading}
                   isEditing={editingMessageIndex === index}
                   editingMessageContent={editingMessageContent}
-                  onEditMessage={handleEditMessage}
-                  onSaveEdit={() => void handleSaveEdit()}
-                  onCancelEdit={handleCancelEdit}
-                  onEditingContentChange={(val) => setEditingMessageContent(val)}
-                  onCopy={handleCopy}
-                  onRegenerate={(idx) => void handleRegenerate(idx)}
-                  onOpenRetryPicker={handleOpenRetryPicker}
+                  onEditMessage={stableOnEditMessage}
+                  onSaveEdit={stableOnSaveEdit}
+                  onCancelEdit={stableOnCancelEdit}
+                  onEditingContentChange={stableOnEditingContentChange}
+                  onCopy={stableOnCopy}
+                  onRegenerate={stableOnRegenerate}
+                  onOpenRetryPicker={stableOnOpenRetryPicker}
                 />
               );
             })}

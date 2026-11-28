@@ -298,11 +298,12 @@ function SidebarInner({
                               </button>
                               <button
                                 type="button"
+                                disabled={isLoading}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSessionIdToDelete(session.id);
                                 }}
-                                className="rounded p-1 text-muted-foreground transition-colors hover:text-destructive"
+                                className="rounded p-1 text-muted-foreground transition-colors hover:text-destructive disabled:opacity-40 disabled:pointer-events-none"
                                 title="Delete conversation"
                                 aria-label="Delete conversation"
                               >
@@ -331,7 +332,8 @@ function SidebarInner({
             <AlertDialogTrigger asChild>
               <button
                 type="button"
-                className="text-[11px] text-muted-foreground/80 transition-colors hover:text-destructive"
+                disabled={isLoading}
+                className="text-[11px] text-muted-foreground/80 transition-colors hover:text-destructive disabled:opacity-40 disabled:pointer-events-none"
               >
                 Clear all
               </button>

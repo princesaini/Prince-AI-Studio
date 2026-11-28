@@ -84,6 +84,9 @@ export function ComparisonMessageItemComponent({
 
   if (responses.length === 0) return null;
 
+  const resolvedActiveTab = responses.some((r) => r.modelId === activeTab)
+    ? activeTab
+    : responses[0]?.modelId || '';
   const winnerId = message.winnerModelId;
   const isWinnerViewActive = winnerId && !showAllAfterWinner;
   const winnerModel = models.find((m) => m.id === winnerId);
@@ -144,10 +147,10 @@ export function ComparisonMessageItemComponent({
           <div className="flex items-center gap-1 lg:hidden">
             {responses.map((resp, i) => {
               const badgeStyle = MODEL_COLOR_BADGES[i % MODEL_COLOR_BADGES.length];
-              const isActive = (activeTab || responses[0]?.modelId) === resp.modelId;
+              const isActive = resolvedActiveTab === resp.modelId;
               return (
                 <button
-                  key={resp.modelId}
+                  key={`${resp.modelId}-${i}`}
                   type="button"
                   onClick={() => setActiveTab(resp.modelId)}
                   className={cn(
@@ -179,8 +182,7 @@ export function ComparisonMessageItemComponent({
           }
 
           const badgeStyle = MODEL_COLOR_BADGES[i % MODEL_COLOR_BADGES.length];
-          const isSelectedTabOnMobile =
-            (activeTab || responses[0]?.modelId) === resp.modelId;
+          const isSelectedTabOnMobile = resolvedActiveTab === resp.modelId;
 
           const isStreamingThisResponse = Boolean(resp.isStreaming);
           const hasReasoning = Boolean(resp.reasoning);
@@ -188,7 +190,7 @@ export function ComparisonMessageItemComponent({
 
           return (
             <div
-              key={resp.modelId}
+              key={`${resp.modelId}-${i}`}
               className={cn(
                 'relative flex flex-col justify-between rounded-2xl border transition-all duration-200',
                 isWinner
@@ -363,8 +365,12 @@ export const ComparisonMessageItem = React.memo(
   ComparisonMessageItemComponent,
   (prev, next) => {
     if (prev.message !== next.message) return false;
+    if (prev.index !== next.index) return false;
     if (prev.isLoading !== next.isLoading) return false;
     if (prev.models !== next.models) return false;
+    if (prev.onCopy !== next.onCopy) return false;
+    if (prev.onPickWinner !== next.onPickWinner) return false;
+    if (prev.onRetryModel !== next.onRetryModel) return false;
     return true;
   }
 );

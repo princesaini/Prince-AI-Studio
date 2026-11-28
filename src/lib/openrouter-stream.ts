@@ -101,37 +101,54 @@ export async function streamChatCompletion({
       if (!trimmed) continue;
 
       const dataLines = trimmed
-        .split('\n')
-        .filter((l) => l.startsWith('data: '))
-        .map((l) => l.slice(6).trim());
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trim());
 
       for (const line of dataLines) {
         if (!line || line === '[DONE]') continue;
+
+        let parsed: {
+          error?: { message?: string } | string;
+          choices?: Array<{
+            delta?: {
+              reasoning?: string;
+              reasoning_content?: string;
+              content?: string;
+            };
+          }>;
+          usage?: unknown;
+        };
         try {
-          const parsed = JSON.parse(line);
-          if (parsed.error?.message) {
-            throw new Error(parsed.error.message);
-          }
+          parsed = JSON.parse(line);
+        } catch {
+          // Ignore malformed or non-JSON SSE data payloads
+          continue;
+        }
 
-          const delta = parsed.choices?.[0]?.delta;
-          const reasoning = delta?.reasoning || delta?.reasoning_content;
-          const content = delta?.content;
+        if (parsed.error) {
+          const message =
+            typeof parsed.error === 'string'
+              ? parsed.error
+              : parsed.error.message || 'Upstream OpenRouter stream error.';
+          throw new Error(message);
+        }
 
-          if (reasoning && onReasoningChunk) {
-            pendingReasoning += reasoning;
-            scheduleFlush();
-          }
-          if (content) {
-            pendingText += content;
-            scheduleFlush();
-          }
-          if (parsed.usage && onUsage) {
-            onUsage(parsed.usage);
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message) {
-            throw err;
-          }
+        const delta = parsed.choices?.[0]?.delta;
+        const reasoning = delta?.reasoning || delta?.reasoning_content;
+        const content = delta?.content;
+
+        if (reasoning && onReasoningChunk) {
+          pendingReasoning += reasoning;
+          scheduleFlush();
+        }
+        if (content) {
+          pendingText += content;
+          scheduleFlush();
+        }
+        if (parsed.usage && onUsage) {
+          flushBuffer();
+          onUsage(parsed.usage);
         }
       }
     }

@@ -428,8 +428,8 @@ function ChatMessageItemComponent({
 export const ChatMessageItem = React.memo(
   ChatMessageItemComponent,
   (prevProps, nextProps) => {
-    // If message reference or content changed, re-render
     if (prevProps.message !== nextProps.message) return false;
+    if (prevProps.index !== nextProps.index) return false;
     if (prevProps.isCurrentlyStreaming !== nextProps.isCurrentlyStreaming) return false;
     if (prevProps.isEditing !== nextProps.isEditing) return false;
     if (nextProps.isEditing && prevProps.editingMessageContent !== nextProps.editingMessageContent) {
@@ -437,6 +437,13 @@ export const ChatMessageItem = React.memo(
     }
     if (prevProps.isLoading !== nextProps.isLoading) return false;
     if (prevProps.totalMessages !== nextProps.totalMessages) return false;
+    if (prevProps.onEditMessage !== nextProps.onEditMessage) return false;
+    if (prevProps.onSaveEdit !== nextProps.onSaveEdit) return false;
+    if (prevProps.onCancelEdit !== nextProps.onCancelEdit) return false;
+    if (prevProps.onEditingContentChange !== nextProps.onEditingContentChange) return false;
+    if (prevProps.onCopy !== nextProps.onCopy) return false;
+    if (prevProps.onRegenerate !== nextProps.onRegenerate) return false;
+    if (prevProps.onOpenRetryPicker !== nextProps.onOpenRetryPicker) return false;
 
     return true;
   }
