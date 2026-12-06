@@ -61,6 +61,7 @@ import {
   Sparkles,
   Split,
   Square,
+  Timer,
   Trophy,
   Wallet,
   X,
@@ -376,11 +377,18 @@ function getMessageUsage(
   return { inputTokens, outputTokens, estimatedCost };
 }
 
+type ActiveChat = { id: string; isTemporary: boolean };
+
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => generateSessionId());
+  const [activeChat, setActiveChat] = useState<ActiveChat>(() => ({
+    id: generateSessionId(),
+    isTemporary: false,
+  }));
+  const { id: activeSessionId, isTemporary: isTemporaryChat } = activeChat;
+  const activeChatRef = useRef(activeChat);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const isMobile = useIsMobile();
@@ -828,28 +836,46 @@ export default function Home() {
     }
   }, [isMobile]);
 
-  const handleNewChat = useCallback(() => {
-    if (isLoading) {
-      toast({
-        title: 'Generation in progress',
-        description: 'Please stop generation or wait for it to finish first.',
-      });
-      return;
-    }
+  const resetChat = useCallback(
+    (chat: ActiveChat, nextMessages: Message[] = []) => {
+      activeChatRef.current = chat;
+      setActiveChat(chat);
+      setMessages(nextMessages);
+      setPendingAttachments([]);
+      setEditingMessageIndex(null);
+      setEditingMessageContent('');
+      setIsExportDialogOpen(false);
+      setIsRetryModelPickerOpen(false);
+      setRetryTargetIndex(null);
+      setRetryModelSearch('');
+      form.reset();
+      if (composerTextareaRef.current) {
+        composerTextareaRef.current.style.height = 'auto';
+      }
+    },
+    [form]
+  );
 
-    const newId = generateSessionId();
-    setActiveSessionId(newId);
-    setMessages([]);
-    setPendingAttachments([]);
-    setEditingMessageIndex(null);
-    form.reset();
-    if (composerTextareaRef.current) {
-      composerTextareaRef.current.style.height = 'auto';
-    }
-    if (isMobile) {
-      setIsMobileSidebarOpen(false);
-    }
-  }, [isLoading, isMobile, toast, form]);
+  const startChat = useCallback(
+    (isTemporary: boolean) => {
+      if (isLoading || abortControllerRef.current) {
+        toast({
+          title: 'Generation in progress',
+          description: 'Please stop generation or wait for it to finish first.',
+        });
+        return;
+      }
+
+      resetChat({ id: generateSessionId(), isTemporary });
+      if (isMobile) {
+        setIsMobileSidebarOpen(false);
+      }
+    },
+    [isLoading, isMobile, resetChat, toast]
+  );
+
+  const handleNewChat = useCallback(() => startChat(false), [startChat]);
+  const handleNewTemporaryChat = () => startChat(true);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -875,7 +901,8 @@ export default function Home() {
       targetId?: string
     ) => {
       const sessionId = targetId || activeSessionId;
-      if (!sessionId || updatedMessages.length === 0) {
+      const currentChat = activeChatRef.current;
+      if (currentChat.id !== sessionId || currentChat.isTemporary || updatedMessages.length === 0) {
         return;
       }
 
@@ -940,8 +967,7 @@ export default function Home() {
 
   const applyLoadedSession = useCallback(
     (target: ChatSession) => {
-      setActiveSessionId(target.id);
-      setMessages(target.messages);
+      resetChat({ id: target.id, isTemporary: false }, target.messages);
 
       if (target.modelId) {
         setSelectedOpenRouterModel(target.modelId);
@@ -965,15 +991,8 @@ export default function Home() {
         if (target.comparisonModelIds[1]) setComparisonModelB(target.comparisonModelIds[1]);
         if (target.comparisonModelIds[2]) setComparisonModelC(target.comparisonModelIds[2]);
       }
-
-      setPendingAttachments([]);
-      setEditingMessageIndex(null);
-      form.reset();
-      if (composerTextareaRef.current) {
-        composerTextareaRef.current.style.height = 'auto';
-      }
     },
-    [form]
+    [resetChat]
   );
 
   const handleSelectSession = async (id: string) => {
@@ -990,7 +1009,10 @@ export default function Home() {
       return;
     }
 
+    const previousChat = activeChatRef.current;
     const fullTarget = await getSession(id);
+    if (activeChatRef.current !== previousChat || abortControllerRef.current) return;
+
     const target = fullTarget || sessionsRef.current.find((s) => s.id === id);
     if (!target) return;
 
@@ -1015,11 +1037,13 @@ export default function Home() {
       const remaining = sessionsRef.current.filter((s) => s.id !== id);
       setSessions(remaining);
 
-      if (activeSessionId === id) {
+      if (activeChatRef.current.id === id && !abortControllerRef.current) {
         if (remaining.length > 0) {
           const nextSession = remaining[0];
           const fullNext = await getSession(nextSession.id);
-          applyLoadedSession(fullNext || nextSession);
+          if (activeChatRef.current.id === id && !abortControllerRef.current) {
+            applyLoadedSession(fullNext || nextSession);
+          }
         } else {
           handleNewChat();
         }
@@ -1080,10 +1104,13 @@ export default function Home() {
       return;
     }
 
+    const previousChat = activeChatRef.current;
     try {
       await clearAllSessions();
       setSessions([]);
-      handleNewChat();
+      if (activeChatRef.current === previousChat && !previousChat.isTemporary) {
+        handleNewChat();
+      }
       toast({
         title: 'All conversations cleared',
         duration: 2000,
@@ -1244,8 +1271,11 @@ export default function Home() {
         )
       );
 
-      setPendingAttachments((current) => [...current, ...attachments]);
+      if (activeChatRef.current === activeChat) {
+        setPendingAttachments((current) => [...current, ...attachments]);
+      }
     } catch (err) {
+      if (activeChatRef.current !== activeChat) return;
       console.error('Failed to read attachments', err);
       toast({
         variant: 'destructive',
@@ -1625,7 +1655,7 @@ export default function Home() {
   };
 
   const onSubmit = async (values: z.infer<typeof formSchema>) => {
-    if (isLoading) {
+    if (isLoading || abortControllerRef.current || activeChatRef.current !== activeChat) {
       return;
     }
 
@@ -2190,8 +2220,10 @@ export default function Home() {
       <ChatSidebar
         sessions={sessions}
         activeSessionId={activeSessionId}
+        isTemporaryChat={isTemporaryChat}
         onSelectSession={handleSelectSession}
         onNewChat={handleNewChat}
+        onNewTemporaryChat={handleNewTemporaryChat}
         onDeleteSession={handleDeleteSession}
         onRenameSession={handleRenameSession}
         onClearAllSessions={handleClearAllSessions}
@@ -2716,6 +2748,30 @@ export default function Home() {
         </div>
       </header>
 
+      {isTemporaryChat && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/50 bg-muted/50 px-4 py-2 sm:px-6">
+          <div role="status" className="flex items-start gap-2 text-xs">
+            <Timer aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+            <div>
+              <p className="font-semibold">Temporary chat</p>
+              <p className="mt-0.5 text-muted-foreground">
+                This chat disappears when you leave or reload. Prompts still go to OpenRouter.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleNewChat}
+            disabled={isLoading}
+            className="h-7 rounded-lg px-2 text-xs"
+          >
+            End temporary chat
+          </Button>
+        </div>
+      )}
+
       {/* Main Conversation Area */}
       <main className="relative min-h-0 flex-1 overflow-hidden">
         <ScrollArea ref={scrollAreaRef} className="h-full">
@@ -2790,6 +2846,20 @@ export default function Home() {
                       </button>
                     ))}
                   </div>
+                )}
+
+                {!isTemporaryChat && (!isSidebarOpen || isMobile) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleNewTemporaryChat}
+                    disabled={isLoading}
+                    className="mt-3 h-8 gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"
+                  >
+                    <Timer aria-hidden="true" className="h-3.5 w-3.5" />
+                    Temporary chat
+                  </Button>
                 )}
               </div>
             ) : null}

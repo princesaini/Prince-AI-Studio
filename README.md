@@ -31,6 +31,7 @@ It is designed for people who want a simple way to try different OpenRouter mode
 - Manage multiple persistent chat conversations with automatic history saving and a collapsible sidebar.
 - Search, rename, switch between, or delete past conversations.
 - Start a fresh chat at any time.
+- Start a temporary chat that disappears when you leave it or reload the page.
 - Use the app in light or dark mode on desktop or mobile.
 
 ## Quick start
@@ -129,6 +130,10 @@ Prince AI Studio automatically saves your conversations locally in your browser 
 - Hover over any conversation to rename its title with the pencil icon or delete it with the trash icon.
 - Start a fresh conversation anytime with `Ctrl+Shift+O`, the **New Chat** button in the sidebar, or the header button.
 - Clear all saved chat history at once using the **Clear all** button at the bottom of the sidebar.
+
+### Use a temporary chat
+
+Select **Temporary chat** in the sidebar to start with a blank conversation. Temporary chats stay out of local history and search. Select **End temporary chat**, start another chat, or switch to a saved conversation to discard the temporary chat. Reloading or closing the page also discards it. You can export the conversation before leaving. Prompts still go to OpenRouter and the selected model provider.
 
 ## Privacy and API keys
 

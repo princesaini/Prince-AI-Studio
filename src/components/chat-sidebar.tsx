@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -36,8 +37,10 @@ import { cn } from '@/lib/utils';
 export interface ChatSidebarProps {
   sessions: ChatSession[];
   activeSessionId: string | null;
+  isTemporaryChat: boolean;
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
+  onNewTemporaryChat: () => void;
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, newTitle: string) => void;
   onClearAllSessions: () => void;
@@ -50,8 +53,10 @@ export interface ChatSidebarProps {
 interface SidebarContentProps {
   sessions: ChatSession[];
   activeSessionId: string | null;
+  isTemporaryChat: boolean;
   onSelectSession: (id: string) => void;
   onNewChat: () => void;
+  onNewTemporaryChat: () => void;
   onDeleteSession: (id: string) => void;
   onRenameSession: (id: string, newTitle: string) => void;
   onClearAllSessions: () => void;
@@ -62,8 +67,10 @@ interface SidebarContentProps {
 function SidebarInner({
   sessions,
   activeSessionId,
+  isTemporaryChat,
   onSelectSession,
   onNewChat,
+  onNewTemporaryChat,
   onDeleteSession,
   onRenameSession,
   onClearAllSessions,
@@ -144,8 +151,7 @@ function SidebarInner({
         )}
       </div>
 
-      {/* New Chat Button */}
-      <div className="p-3">
+      <div className="space-y-1 p-3">
         <Button
           onClick={onNewChat}
           disabled={isLoading}
@@ -159,6 +165,16 @@ function SidebarInner({
           <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/80">
             Ctrl+Shift+O
           </kbd>
+        </Button>
+        <Button
+          type="button"
+          onClick={onNewTemporaryChat}
+          disabled={isLoading || isTemporaryChat}
+          variant="ghost"
+          className="h-8 w-full justify-start gap-2 rounded-lg px-3 text-xs text-muted-foreground"
+        >
+          <Timer aria-hidden="true" className="h-4 w-4 shrink-0" />
+          Temporary chat
         </Button>
       </div>
 
@@ -404,8 +420,10 @@ function SidebarInner({
 export function ChatSidebar({
   sessions,
   activeSessionId,
+  isTemporaryChat,
   onSelectSession,
   onNewChat,
+  onNewTemporaryChat,
   onDeleteSession,
   onRenameSession,
   onClearAllSessions,
@@ -421,8 +439,10 @@ export function ChatSidebar({
           <SidebarInner
             sessions={sessions}
             activeSessionId={activeSessionId}
+            isTemporaryChat={isTemporaryChat}
             onSelectSession={onSelectSession}
             onNewChat={onNewChat}
+            onNewTemporaryChat={onNewTemporaryChat}
             onDeleteSession={onDeleteSession}
             onRenameSession={onRenameSession}
             onClearAllSessions={onClearAllSessions}
@@ -446,8 +466,10 @@ export function ChatSidebar({
         <SidebarInner
           sessions={sessions}
           activeSessionId={activeSessionId}
+          isTemporaryChat={isTemporaryChat}
           onSelectSession={onSelectSession}
           onNewChat={onNewChat}
+          onNewTemporaryChat={onNewTemporaryChat}
           onDeleteSession={onDeleteSession}
           onRenameSession={onRenameSession}
           onClearAllSessions={onClearAllSessions}
