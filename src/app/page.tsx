@@ -102,7 +102,19 @@ import {
   ACTIVE_SESSION_STORAGE_KEY,
   SIDEBAR_OPEN_STORAGE_KEY,
 } from '@/lib/chat-sessions';
-import { streamChatCompletion } from '@/lib/openrouter-stream';
+import { OpenRouterPlugin, streamChatCompletion } from '@/lib/openrouter-stream';
+import {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_SIZE,
+  MAX_TEXT_FILE_SIZE,
+  classifyFile,
+  formatTextDocumentForModel,
+  getAttachmentAccept,
+  isImageAttachment,
+  isPdfAttachment,
+  isTextDocumentAttachment,
+  readAttachmentFromFile,
+} from '@/lib/document-utils';
 
 type OpenRouterModel = {
   id: string;
@@ -204,15 +216,6 @@ const formSchema = z.object({
   message: z.string(),
 });
 
-const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
-const MAX_ATTACHMENTS = 5;
-const SUPPORTED_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-]);
-
 const SUGGESTED_PROMPTS = [
   {
     title: 'Explain a complex concept',
@@ -249,11 +252,10 @@ function getComparisonFallbackContent(message: Message): string {
   return firstNonEmpty?.content || message.content;
 }
 
-function isImageAttachment(attachment: Attachment) {
-  return attachment.kind === 'image';
-}
-
-function toOpenRouterMessage(message: Message) {
+function toOpenRouterMessage(
+  message: Message,
+  options?: { supportsImages?: boolean }
+) {
   if (message.role === 'assistant' && message.comparisonResponses?.length) {
     return {
       role: 'assistant' as const,
@@ -265,42 +267,85 @@ function toOpenRouterMessage(message: Message) {
     return { role: message.role, content: message.content };
   }
 
+  const allowImages = options?.supportsImages ?? true;
+  const textDocs = message.attachments.filter(isTextDocumentAttachment);
+  const imageAttachments = allowImages
+    ? message.attachments.filter((a) => isImageAttachment(a) && Boolean(a.dataUrl))
+    : [];
+  const pdfAttachments = message.attachments.filter(
+    (a) => isPdfAttachment(a) && Boolean(a.dataUrl)
+  );
+
+  const combinedTextParts: string[] = [];
+  if (message.content) {
+    combinedTextParts.push(message.content);
+  }
+  if (textDocs.length > 0) {
+    if (!message.content && imageAttachments.length === 0 && pdfAttachments.length === 0) {
+      combinedTextParts.push('Please analyze the attached document(s).');
+    }
+    combinedTextParts.push(...textDocs.map(formatTextDocumentForModel));
+  }
+  const combinedText = combinedTextParts.join('\n\n');
+
+  // When there are no binary image/PDF parts, send plain string content for maximum model compatibility
+  if (imageAttachments.length === 0 && pdfAttachments.length === 0) {
+    return {
+      role: message.role,
+      content: combinedText || message.content,
+    };
+  }
+
   return {
     role: message.role,
     content: [
       {
         type: 'text',
-        text: message.content || 'Please analyze the attached file(s).',
+        text: combinedText || 'Please analyze the attached file(s).',
       },
-      ...message.attachments.map((attachment) =>
-        isImageAttachment(attachment)
-          ? {
-              type: 'image_url',
-              image_url: { url: attachment.dataUrl },
-            }
-          : {
-              type: 'file',
-              file: {
-                filename: attachment.name,
-                file_data: attachment.dataUrl,
-              },
-            }
-      ),
+      ...imageAttachments.map((attachment) => ({
+        type: 'image_url',
+        image_url: { url: attachment.dataUrl },
+      })),
+      ...pdfAttachments.map((attachment) => ({
+        type: 'file',
+        file: {
+          filename: attachment.name,
+          file_data: attachment.dataUrl,
+        },
+      })),
     ],
   };
+}
+
+function getOpenRouterPluginsForMessages(
+  conversationMessages: Message[],
+  modelMeta?: OpenRouterModel
+): OpenRouterPlugin[] | undefined {
+  const hasPdf = conversationMessages.some(
+    (msg) =>
+      msg.role === 'user' &&
+      msg.attachments?.some((att) => isPdfAttachment(att) && Boolean(att.dataUrl))
+  );
+  if (!hasPdf) return undefined;
+
+  const supportsNativeFiles =
+    modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
+  if (supportsNativeFiles) {
+    return undefined;
+  }
+
+  // Use OpenRouter's free pdf-text extraction engine for models without native PDF input
+  return [{ id: 'file-parser', pdf: { engine: 'pdf-text' } }];
 }
 
 function toComparisonHistoryMessage(
   message: Message,
   modelId: string,
-  supportsImages: boolean,
-  supportsFiles: boolean
+  supportsImages: boolean
 ) {
   if (message.role === 'user') {
-    if (!supportsImages && !supportsFiles && message.attachments?.length) {
-      return { role: message.role, content: message.content };
-    }
-    return toOpenRouterMessage(message);
+    return toOpenRouterMessage(message, { supportsImages });
   }
   if (message.comparisonResponses?.length) {
     const matching = message.comparisonResponses.find((cr) => cr.modelId === modelId);
@@ -451,22 +496,24 @@ export default function Home() {
   const selectedModelOutputsImage =
     selectedModelMetadata?.architecture?.output_modalities?.includes('image') ??
     false;
+  const selectedModelOutputsText =
+    !selectedModelMetadata?.architecture?.output_modalities?.length ||
+    selectedModelMetadata.architecture.output_modalities.includes('text');
   const selectedModelSupportsImageInput =
     selectedModelMetadata?.architecture?.input_modalities?.includes('image') ??
     false;
   const selectedModelSupportsFileInput =
     selectedModelMetadata?.architecture?.input_modalities?.includes('file') ??
     false;
+  // Text/Office documents are extracted client-side and PDFs use OpenRouter's free pdf-text plugin when needed
+  const selectedModelSupportsDocumentInput =
+    Boolean(selectedModel) && (selectedModelOutputsText || selectedModelSupportsFileInput);
   const selectedModelSupportsAttachments =
-    selectedModelSupportsImageInput || selectedModelSupportsFileInput;
-  const attachmentAccept = [
-    selectedModelSupportsImageInput
-      ? 'image/png,image/jpeg,image/webp,image/gif'
-      : '',
-    selectedModelSupportsFileInput ? 'application/pdf' : '',
-  ]
-    .filter(Boolean)
-    .join(',');
+    selectedModelSupportsImageInput || selectedModelSupportsDocumentInput;
+  const attachmentAccept = getAttachmentAccept(
+    selectedModelSupportsImageInput,
+    selectedModelSupportsDocumentInput
+  );
   const selectedModelReasoning = selectedModelMetadata?.reasoning;
   const reasoningEffortOptions = getModelReasoningEffortOptions(selectedModelMetadata);
   const modelDefaultEffort = getModelDefaultReasoningEffort(
@@ -501,6 +548,7 @@ export default function Home() {
         ...inputModalities,
         ...outputModalities,
         ...(inputModalities.includes('image') ? ['vision'] : []),
+        ...(inputModalities.includes('file') ? ['document', 'pdf'] : []),
         ...(outputModalities.includes('image') ? ['image generation'] : []),
       ]
         .join(' ')
@@ -527,8 +575,7 @@ export default function Home() {
       const supportsPromptAttachments =
         !retryPromptMessage?.attachments?.some(
           (attachment) =>
-            (attachment.kind === 'image' && !inputModalities.includes('image')) ||
-            (attachment.kind === 'file' && !inputModalities.includes('file'))
+            attachment.kind === 'image' && !inputModalities.includes('image')
         );
       const supportsTextOutput =
         outputModalities.length === 0 || outputModalities.includes('text');
@@ -1149,20 +1196,29 @@ export default function Home() {
     const unsupportedAttachments = pendingAttachments.filter(
       (attachment) =>
         (attachment.kind === 'image' && !selectedModelSupportsImageInput) ||
-        (attachment.kind === 'file' && !selectedModelSupportsFileInput)
+        (attachment.kind === 'file' && !selectedModelSupportsDocumentInput)
     );
 
     if (unsupportedAttachments.length) {
-      setPendingAttachments([]);
+      setPendingAttachments((current) =>
+        current.filter(
+          (attachment) =>
+            !((attachment.kind === 'image' && !selectedModelSupportsImageInput) ||
+              (attachment.kind === 'file' && !selectedModelSupportsDocumentInput))
+        )
+      );
       toast({
         title: 'Attachments removed',
-        description: 'The newly selected model does not support those attachment types.',
+        description:
+          unsupportedAttachments.every((a) => a.kind === 'image')
+            ? 'The newly selected model does not support image attachments.'
+            : 'The newly selected model does not support those attachment types.',
         duration: 3000,
       });
     }
   }, [
     pendingAttachments,
-    selectedModelSupportsFileInput,
+    selectedModelSupportsDocumentInput,
     selectedModelSupportsImageInput,
     toast,
   ]);
@@ -1195,14 +1251,12 @@ export default function Home() {
     );
   };
 
-  const handleAttachmentChange = async (event: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files ?? []);
-    event.target.value = '';
-
+  const attachFiles = async (files: File[]) => {
     if (!files.length) {
       return;
     }
 
+    const capturedChat = activeChatRef.current;
     const availableSlots = MAX_ATTACHMENTS - pendingAttachments.length;
     if (availableSlots <= 0) {
       toast({
@@ -1212,77 +1266,103 @@ export default function Home() {
       return;
     }
 
-    const acceptedFiles = files.slice(0, availableSlots).filter((file) => {
-      const isImage = SUPPORTED_IMAGE_TYPES.has(file.type);
-      const isPdf = file.type === 'application/pdf';
-      const supportedByModel =
-        (isImage && selectedModelSupportsImageInput) ||
-        (isPdf && selectedModelSupportsFileInput);
+    const acceptedItems = files
+      .slice(0, availableSlots)
+      .flatMap((file) => {
+        const classification = classifyFile(file);
 
-      if (!isImage && !isPdf) {
-        toast({
-          variant: 'destructive',
-          title: 'Unsupported attachment',
-          description: `${file.name} is not a supported image or PDF.`,
-        });
-        return false;
-      }
+        if (classification === 'legacy-office') {
+          toast({
+            variant: 'destructive',
+            title: 'Legacy Office format not supported',
+            description: `${file.name}: please convert it to .docx, .xlsx, .pptx, .pdf, or .txt first.`,
+          });
+          return [];
+        }
 
-      if (!supportedByModel) {
-        toast({
-          variant: 'destructive',
-          title: 'Model does not support this attachment',
-          description: `${selectedModelMetadata?.name || 'This model'} cannot receive ${
-            isImage ? 'images' : 'PDF documents'
-          }.`,
-        });
-        return false;
-      }
+        if (classification === 'unsupported') {
+          toast({
+            variant: 'destructive',
+            title: 'Unsupported attachment',
+            description: `${file.name} is not a supported image or document (PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, JSON, code).`,
+          });
+          return [];
+        }
 
-      if (file.size > MAX_ATTACHMENT_SIZE) {
-        toast({
-          variant: 'destructive',
-          title: 'Attachment is too large',
-          description: `${file.name} must be 10 MB or smaller.`,
-        });
-        return false;
-      }
+        if (classification === 'image' && !selectedModelSupportsImageInput) {
+          toast({
+            variant: 'destructive',
+            title: 'Model does not support images',
+            description: `${selectedModelMetadata?.name || 'This model'} cannot receive image attachments.`,
+          });
+          return [];
+        }
 
-      return true;
-    });
+        if (classification !== 'image' && !selectedModelSupportsDocumentInput) {
+          toast({
+            variant: 'destructive',
+            title: 'Model does not support documents',
+            description: `${selectedModelMetadata?.name || 'This model'} cannot receive document attachments.`,
+          });
+          return [];
+        }
 
-    try {
-      const attachments = await Promise.all(
-        acceptedFiles.map(
-          (file) =>
-            new Promise<Attachment>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () =>
-                resolve({
-                  id: `${file.name}-${file.lastModified}-${crypto.randomUUID()}`,
-                  name: file.name,
-                  mediaType: file.type,
-                  dataUrl: String(reader.result),
-                  kind: SUPPORTED_IMAGE_TYPES.has(file.type) ? 'image' : 'file',
-                });
-              reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-              reader.readAsDataURL(file);
-            })
-        )
-      );
+        const sizeLimit =
+          classification === 'text' ? MAX_TEXT_FILE_SIZE : MAX_ATTACHMENT_SIZE;
+        if (file.size > sizeLimit) {
+          const limitLabel = classification === 'text' ? '2 MB' : '10 MB';
+          toast({
+            variant: 'destructive',
+            title: 'Attachment is too large',
+            description: `${file.name} must be ${limitLabel} or smaller.`,
+          });
+          return [];
+        }
 
-      if (activeChatRef.current === activeChat) {
-        setPendingAttachments((current) => [...current, ...attachments]);
-      }
-    } catch (err) {
-      if (activeChatRef.current !== activeChat) return;
-      console.error('Failed to read attachments', err);
-      toast({
-        variant: 'destructive',
-        title: 'Failed to attach file',
-        description: err instanceof Error ? err.message : 'Unable to read selected file.',
+        return [{ file, classification }];
       });
+
+    if (!acceptedItems.length) {
+      return;
     }
+
+    const results = await Promise.allSettled(
+      acceptedItems.map(({ file, classification }) =>
+        readAttachmentFromFile(file, classification)
+      )
+    );
+
+    if (activeChatRef.current !== capturedChat) return;
+
+    const newAttachments: Attachment[] = [];
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        newAttachments.push(result.value);
+      } else {
+        const err = result.reason;
+        console.error('Failed to read attachment', err);
+        toast({
+          variant: 'destructive',
+          title: 'Failed to attach file',
+          description:
+            err instanceof Error ? err.message : 'Unable to read selected file.',
+        });
+      }
+    }
+
+    if (newAttachments.length > 0) {
+      setPendingAttachments((current) => [...current, ...newAttachments]);
+    }
+  };
+
+  const handleAttachmentChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    await attachFiles(files);
+  };
+
+  const handleFilesDrop = (files: File[]) => {
+    void attachFiles(files);
   };
 
   const handleStopGenerating = () => {
@@ -1422,13 +1502,14 @@ export default function Home() {
         await streamChatCompletion({
           apiKey: openRouterApiKey,
           modelId,
-          messages: conversationMessages.map(toOpenRouterMessage),
+          messages: conversationMessages.map((msg) => toOpenRouterMessage(msg)),
           systemPrompt,
           webSearchEnabled,
           reasoningEffort:
             targetReasoningEffort && targetEffortOptions.length > 0
               ? targetReasoningEffort
               : undefined,
+          plugins: getOpenRouterPluginsForMessages(conversationMessages, targetModelMeta),
           signal: controller.signal,
           onTextChunk: appendAssistantText,
           onReasoningChunk: appendAssistantReasoning,
@@ -1515,11 +1596,9 @@ export default function Home() {
 
           const supportsImages =
             modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
-          const supportsFiles =
-            modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
 
           const modelHistory = conversationMessages.map((msg) =>
-            toComparisonHistoryMessage(msg, mId, supportsImages, supportsFiles)
+            toComparisonHistoryMessage(msg, mId, supportsImages)
           );
 
           try {
@@ -1530,6 +1609,7 @@ export default function Home() {
               systemPrompt,
               webSearchEnabled,
               reasoningEffort: modelEffort,
+              plugins: getOpenRouterPluginsForMessages(conversationMessages, modelMeta),
               signal: controller.signal,
               onTextChunk(chunk) {
                 setMessages((prev) => {
@@ -1782,12 +1862,11 @@ export default function Home() {
     const modelEffort = modelMeta ? getModelDefaultReasoningEffort(modelMeta, modelOpts) : undefined;
     const supportsImages =
       modelMeta?.architecture?.input_modalities?.includes('image') ?? false;
-    const supportsFiles =
-      modelMeta?.architecture?.input_modalities?.includes('file') ?? false;
 
-    const historyUpTo = messages
-      .slice(0, messageIndex)
-      .map((msg) => toComparisonHistoryMessage(msg, modelId, supportsImages, supportsFiles));
+    const priorMessages = messages.slice(0, messageIndex);
+    const historyUpTo = priorMessages.map((msg) =>
+      toComparisonHistoryMessage(msg, modelId, supportsImages)
+    );
 
     let reasoningStartTime: number | null = null;
 
@@ -1799,6 +1878,7 @@ export default function Home() {
         systemPrompt,
         webSearchEnabled,
         reasoningEffort: modelEffort,
+        plugins: getOpenRouterPluginsForMessages(priorMessages, modelMeta),
         signal: controller.signal,
         onTextChunk(chunk) {
           setMessages((prev) => {
@@ -2160,6 +2240,12 @@ export default function Home() {
     for (const message of messages) {
       if (message.role === 'user') {
         lines.push('## 🧑 You', '', message.content, '');
+        if (message.attachments && message.attachments.length > 0) {
+          lines.push(
+            `*Attachments: ${message.attachments.map((a) => a.name).join(', ')}*`,
+            ''
+          );
+        }
       } else {
         const modelLabel = message.modelId
           ? openRouterModels.find((m) => m.id === message.modelId)?.name || message.modelId
@@ -2939,10 +3025,12 @@ export default function Home() {
         selectedModelOutputsImage={selectedModelOutputsImage}
         selectedModelSupportsAttachments={selectedModelSupportsAttachments}
         selectedModelSupportsImageInput={selectedModelSupportsImageInput}
+        selectedModelSupportsDocumentInput={selectedModelSupportsDocumentInput}
         attachmentAccept={attachmentAccept}
         pendingAttachments={pendingAttachments}
         onRemoveAttachment={removePendingAttachment}
         onAttachmentChange={handleAttachmentChange}
+        onFilesDrop={handleFilesDrop}
         attachmentInputRef={attachmentInputRef}
         composerTextareaRef={composerTextareaRef}
         webSearchEnabled={webSearchEnabled}

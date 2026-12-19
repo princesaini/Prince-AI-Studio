@@ -1,5 +1,12 @@
 import { ReasoningEffort } from './chat-sessions';
 
+export type OpenRouterPlugin = {
+  id: string;
+  pdf?: {
+    engine: 'pdf-text' | 'mistral-ocr' | 'native';
+  };
+};
+
 export interface StreamChatCompletionOptions {
   apiKey: string;
   modelId: string;
@@ -7,6 +14,7 @@ export interface StreamChatCompletionOptions {
   systemPrompt?: string;
   webSearchEnabled?: boolean;
   reasoningEffort?: ReasoningEffort | '';
+  plugins?: OpenRouterPlugin[];
   signal?: AbortSignal;
   onTextChunk: (text: string) => void;
   onReasoningChunk?: (reasoning: string) => void;
@@ -20,6 +28,7 @@ export async function streamChatCompletion({
   systemPrompt,
   webSearchEnabled,
   reasoningEffort,
+  plugins,
   signal,
   onTextChunk,
   onReasoningChunk,
@@ -42,6 +51,7 @@ export async function streamChatCompletion({
       stream: true,
       ...(webSearchEnabled ? { tools: [{ type: 'openrouter:web_search' }] } : {}),
       ...(reasoningEffort ? { reasoning: { effort: reasoningEffort } } : {}),
+      ...(plugins?.length ? { plugins } : {}),
     }),
     signal,
   });

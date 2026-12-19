@@ -13,6 +13,8 @@ export type Attachment = {
   mediaType: string;
   dataUrl: string;
   kind: 'image' | 'file';
+  textContent?: string;
+  sizeBytes?: number;
 };
 
 export type MessageUsage = {
@@ -160,7 +162,11 @@ function saveFallbackSessions(sessions: ChatSession[]): void {
           ...s,
           messages: s.messages.map((m) => ({
             ...m,
-            attachments: m.attachments?.map((a) => ({ ...a, dataUrl: '' })),
+            attachments: m.attachments?.map((a) => ({
+              ...a,
+              dataUrl: '',
+              ...(a.textContent !== undefined ? { textContent: undefined } : {}),
+            })),
           })),
         };
       });
@@ -231,6 +237,7 @@ export function stripHeavyPayload(session: ChatSession): ChatSession {
         attachments: m.attachments?.map((a) => ({
           ...a,
           dataUrl: '', // remove heavy base64 from in-memory cache
+          ...(a.textContent !== undefined ? { textContent: undefined } : {}),
         })),
         images: m.images?.map((img) => ({
           ...img,

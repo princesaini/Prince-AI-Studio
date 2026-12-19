@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { Attachment, ReasoningEffort } from '@/lib/chat-sessions';
+import { formatFileSize, getDocumentCategoryLabel } from '@/lib/document-utils';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -36,10 +37,12 @@ export interface ChatComposerProps {
   selectedModelOutputsImage: boolean;
   selectedModelSupportsAttachments: boolean;
   selectedModelSupportsImageInput: boolean;
+  selectedModelSupportsDocumentInput: boolean;
   attachmentAccept: string;
   pendingAttachments: Attachment[];
   onRemoveAttachment: (id: string) => void;
   onAttachmentChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onFilesDrop?: (files: File[]) => void;
   attachmentInputRef: React.RefObject<HTMLInputElement>;
   composerTextareaRef: React.RefObject<HTMLTextAreaElement>;
   webSearchEnabled: boolean;
@@ -54,6 +57,30 @@ export interface ChatComposerProps {
   onStop: () => void;
 }
 
+function getDocumentAccentClass(label: string): string {
+  switch (label) {
+    case 'PDF':
+      return 'text-rose-500';
+    case 'DOCX':
+      return 'text-blue-500';
+    case 'XLSX':
+    case 'CSV':
+    case 'TSV':
+      return 'text-emerald-500';
+    case 'PPTX':
+      return 'text-orange-500';
+    case 'JSON':
+    case 'JSONL':
+    case 'NDJSON':
+    case 'XML':
+    case 'YAML':
+    case 'YML':
+      return 'text-sky-500';
+    default:
+      return 'text-amber-500';
+  }
+}
+
 export function ChatComposer({
   form,
   isLoading,
@@ -61,10 +88,12 @@ export function ChatComposer({
   selectedModelOutputsImage,
   selectedModelSupportsAttachments,
   selectedModelSupportsImageInput,
+  selectedModelSupportsDocumentInput,
   attachmentAccept,
   pendingAttachments,
   onRemoveAttachment,
   onAttachmentChange,
+  onFilesDrop,
   attachmentInputRef,
   composerTextareaRef,
   webSearchEnabled,
@@ -78,36 +107,101 @@ export function ChatComposer({
   onSubmit,
   onStop,
 }: ChatComposerProps) {
+  const [isDraggingFiles, setIsDraggingFiles] = React.useState(false);
+  const dragDepthRef = React.useRef(0);
+
+  const canAttach =
+    !isLoading && selectedModelSupportsAttachments && Boolean(openRouterApiKey.trim());
+
+  const attachTooltip = !selectedModelSupportsAttachments
+    ? 'Select a model to attach files'
+    : selectedModelSupportsImageInput && selectedModelSupportsDocumentInput
+      ? 'Attach images or documents (PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, JSON, code)'
+      : selectedModelSupportsDocumentInput
+        ? 'Attach documents (PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, JSON, code)'
+        : 'Attach images';
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onFilesDrop || !canAttach || !e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onFilesDrop || !canAttach || !e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onFilesDrop || dragDepthRef.current === 0) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onFilesDrop || !e.dataTransfer.files?.length) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    if (!canAttach) return;
+    onFilesDrop(Array.from(e.dataTransfer.files));
+  };
+
   return (
     <footer className="shrink-0 bg-gradient-to-t from-background via-background/80 to-transparent pb-3 pt-2">
       <div className="mx-auto w-full max-w-3xl px-3 sm:px-4">
         {/* Pending Attachments Tray */}
         {pendingAttachments.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-2 px-1">
-            {pendingAttachments.map((att) => (
-              <div
-                key={att.id}
-                className="group relative flex items-center gap-1.5 rounded-xl border border-border/80 bg-muted/60 py-1 pl-2 pr-1.5 text-xs text-foreground shadow-2xs backdrop-blur-sm"
-              >
-                {att.kind === 'image' ? (
-                  <ImageIcon className="h-3.5 w-3.5 text-violet-500" />
-                ) : (
-                  <FileText className="h-3.5 w-3.5 text-amber-500" />
-                )}
-                <span className="max-w-[140px] truncate text-[11px] font-medium sm:max-w-[180px]">
-                  {att.name}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onRemoveAttachment(att.id)}
-                  disabled={isLoading}
-                  className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                  aria-label="Remove attachment"
+            {pendingAttachments.map((att) => {
+              const docLabel = att.kind === 'file' ? getDocumentCategoryLabel(att) : '';
+              const sizeLabel = formatFileSize(att.sizeBytes);
+              return (
+                <div
+                  key={att.id}
+                  title={sizeLabel ? `${att.name} (${sizeLabel})` : att.name}
+                  className="group relative flex items-center gap-1.5 rounded-xl border border-border/80 bg-muted/60 py-1 pl-2 pr-1.5 text-xs text-foreground shadow-2xs backdrop-blur-sm"
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ))}
+                  {att.kind === 'image' ? (
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  ) : (
+                    <FileText
+                      className={cn(
+                        'h-3.5 w-3.5 shrink-0',
+                        getDocumentAccentClass(docLabel)
+                      )}
+                    />
+                  )}
+                  <span className="max-w-[140px] truncate text-[11px] font-medium sm:max-w-[180px]">
+                    {att.name}
+                  </span>
+                  {att.kind === 'file' && (
+                    <span className="rounded bg-background/70 px-1 py-px font-mono text-[9px] font-semibold text-muted-foreground">
+                      {docLabel}
+                    </span>
+                  )}
+                  {sizeLabel && (
+                    <span className="hidden text-[10px] text-muted-foreground/80 sm:inline">
+                      {sizeLabel}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(att.id)}
+                    disabled={isLoading}
+                    className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    aria-label="Remove attachment"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -129,7 +223,18 @@ export function ChatComposer({
               render={({ field }) => (
                 <FormItem>
                   <FormControl>
-                    <div className="rounded-2xl border border-border/60 bg-card/75 p-2 shadow-[0_8px_32px_rgba(0,0,0,0.06),inset_0_1px_1px_rgba(255,255,255,0.25)] backdrop-blur-2xl transition-all focus-within:border-foreground/30 focus-within:shadow-[0_12px_40px_rgba(0,0,0,0.1),inset_0_1px_1px_rgba(255,255,255,0.35)] dark:border-white/10 dark:bg-zinc-900/60 dark:shadow-[0_8px_32px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.08)] dark:focus-within:border-white/20">
+                    <div
+                      onDragEnter={handleDragEnter}
+                      onDragOver={handleDragOver}
+                      onDragLeave={handleDragLeave}
+                      onDrop={handleDrop}
+                      className={cn(
+                        'rounded-2xl border bg-card/75 p-2 shadow-[0_8px_32px_rgba(0,0,0,0.06),inset_0_1px_1px_rgba(255,255,255,0.25)] backdrop-blur-2xl transition-all focus-within:border-foreground/30 focus-within:shadow-[0_12px_40px_rgba(0,0,0,0.1),inset_0_1px_1px_rgba(255,255,255,0.35)] dark:bg-zinc-900/60 dark:shadow-[0_8px_32px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.08)] dark:focus-within:border-white/20',
+                        isDraggingFiles
+                          ? 'border-primary/70 ring-2 ring-primary/30'
+                          : 'border-border/60 dark:border-white/10'
+                      )}
+                    >
                       {/* Auto-expanding Multi-line Textarea */}
                       <Textarea
                         {...field}
@@ -140,11 +245,15 @@ export function ChatComposer({
                           }
                         }}
                         placeholder={
-                          selectedModelOutputsImage
-                            ? 'Describe the image you want to generate...'
-                            : selectedModelSupportsAttachments
-                              ? 'Send a message or attach images / documents...'
-                              : 'Send a message...'
+                          isDraggingFiles
+                            ? 'Drop documents or images to attach...'
+                            : selectedModelOutputsImage && !selectedModelSupportsDocumentInput
+                              ? 'Describe the image you want to generate...'
+                              : selectedModelSupportsImageInput && selectedModelSupportsDocumentInput
+                                ? 'Send a message or attach images / documents...'
+                                : selectedModelSupportsDocumentInput
+                                  ? 'Send a message or attach documents...'
+                                  : 'Send a message...'
                         }
                         disabled={isLoading}
                         rows={1}
@@ -171,23 +280,11 @@ export function ChatComposer({
                           <button
                             type="button"
                             onClick={() => attachmentInputRef.current?.click()}
-                            disabled={
-                              isLoading ||
-                              !selectedModelSupportsAttachments ||
-                              !openRouterApiKey.trim()
-                            }
+                            disabled={!canAttach}
                             className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
-                            title={
-                              selectedModelSupportsAttachments
-                                ? 'Attach image or PDF'
-                                : 'Model does not support attachments'
-                            }
+                            title={attachTooltip}
                           >
-                            {selectedModelSupportsImageInput ? (
-                              <ImageIcon className="h-3.5 w-3.5" />
-                            ) : (
-                              <Paperclip className="h-3.5 w-3.5" />
-                            )}
+                            <Paperclip className="h-3.5 w-3.5" />
                             <span className="hidden text-[11px] sm:inline">Attach</span>
                           </button>
 

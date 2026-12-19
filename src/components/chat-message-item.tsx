@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ThinkingAccordion } from '@/components/thinking-accordion';
 import { Message } from '@/lib/chat-sessions';
+import { formatFileSize, getDocumentCategoryLabel } from '@/lib/document-utils';
 import { cn } from '@/lib/utils';
 
 export function formatTokenCount(tokens: number) {
@@ -212,29 +213,66 @@ function ChatMessageItemComponent({
           {/* User Attachments */}
           {message.attachments && message.attachments.length > 0 ? (
             <div className="mb-1.5 flex flex-wrap justify-end gap-1.5">
-              {message.attachments.map((attachment) =>
-                attachment.kind === 'image' ? (
+              {message.attachments.map((attachment) => {
+                if (attachment.kind === 'image') {
+                  return attachment.dataUrl ? (
+                    <div
+                      key={attachment.id}
+                      className="overflow-hidden rounded-xl border border-border/60 bg-muted/30"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className="max-h-48 w-auto object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      key={attachment.id}
+                      className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1 text-xs"
+                    >
+                      <span className="truncate">{attachment.name}</span>
+                    </div>
+                  );
+                }
+
+                const docLabel = getDocumentCategoryLabel(attachment);
+                const sizeLabel = formatFileSize(attachment.sizeBytes);
+                return (
                   <div
                     key={attachment.id}
-                    className="overflow-hidden rounded-xl border border-border/60 bg-muted/30"
+                    title={sizeLabel ? `${attachment.name} (${sizeLabel})` : attachment.name}
+                    className="flex max-w-full items-center gap-1.5 rounded-xl border border-border/60 bg-muted/45 px-2.5 py-1.5 text-xs backdrop-blur-sm"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={attachment.dataUrl}
-                      alt={attachment.name}
-                      className="max-h-48 w-auto object-contain"
+                    <FileText
+                      className={cn(
+                        'h-3.5 w-3.5 shrink-0',
+                        docLabel === 'PDF'
+                          ? 'text-rose-500'
+                          : docLabel === 'DOCX'
+                            ? 'text-blue-500'
+                            : docLabel === 'XLSX' || docLabel === 'CSV' || docLabel === 'TSV'
+                              ? 'text-emerald-500'
+                              : docLabel === 'PPTX'
+                                ? 'text-orange-500'
+                                : 'text-amber-500'
+                      )}
                     />
+                    <span className="max-w-[200px] truncate text-[11.5px] font-medium">
+                      {attachment.name}
+                    </span>
+                    <span className="rounded bg-background/70 px-1 py-px font-mono text-[9px] font-semibold text-muted-foreground">
+                      {docLabel}
+                    </span>
+                    {sizeLabel ? (
+                      <span className="text-[10px] text-muted-foreground/80">
+                        {sizeLabel}
+                      </span>
+                    ) : null}
                   </div>
-                ) : (
-                  <div
-                    key={attachment.id}
-                    className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1 text-xs"
-                  >
-                    <FileText className="h-3 w-3 text-muted-foreground" />
-                    <span className="truncate">{attachment.name}</span>
-                  </div>
-                )
-              )}
+                );
+              })}
             </div>
           ) : null}
 
